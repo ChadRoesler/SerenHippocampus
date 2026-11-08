@@ -493,3 +493,18 @@ two services. Only the small model is faked.
 ## License
 
 AGPL-3.0-only. See `LICENSE`.
+
+## Promotion: a satellite that keeps answering becomes a core
+
+Memory counts, per satellite, how often it was the episode a core was found
+through (`GET /long/hot-satellites`). At sleep the hippocampus proposes a
+`promote` operation for each one past `sleep.promote_satellite_min_hits`
+(default 3), at most `promote_satellites_per_sleep` a night: the model retells
+the episode when it can, and when it cannot the operation carries the episode's
+own words with the reason, which Memory's review view flags. On approval the
+satellite becomes a core of its own and the episode stays under the core it grew
+under as well as the new one. A denied promote is retold again with the
+critique; when the model still cannot, the same words come back so the chain
+reaches its last attempt and the reviewer retells it there or lets it go.
+Skipped, and said so in the sleep report, on a Memory from before the operation.
+

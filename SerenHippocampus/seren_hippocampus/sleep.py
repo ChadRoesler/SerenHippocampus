@@ -792,7 +792,7 @@ class Hippocampus:
         finally:
             self._lock.release()
 
-    def _retell_one(self, core: dict[str, Any]) -> tuple[Optional[str], Optional[str]]:
+    def _retell_one(self, core: dict[str, Any], critique: Optional[str] = None) -> tuple[Optional[str], Optional[str]]:
         """(why it was skipped, the retelling). One model call per core. What
         comes back must be shorter than the core, grounded in it (no new
         names or numbers), and not the core's own words."""
@@ -831,7 +831,9 @@ class Hippocampus:
             "Retelling: The night I found the hippocampus drafting the same memories twice: an operation could "
             "skip a sentence of a fragment it cited and the fragment stayed behind. The fix was letting the "
             "reviewer name the sources on approval, and showing what an operation would leave in short-term.\n\n"
-            f"Memory ({len(old) // 4} tokens):\n{old[:4000]}\nRetelling:")
+            + (f"The reviewer denied the last retelling and said: {critique.strip()}\nFix exactly that.\n\n"
+               if critique and critique.strip() else "")
+            + f"Memory ({len(old) // 4} tokens):\n{old[:4000]}\nRetelling:")
         try:
             raw = self._call_model(prompt, max_tokens=min(240, int(self._cfg.model.max_tokens)))
         except Exception as e:  # noqa: BLE001
@@ -1205,6 +1207,8 @@ class Hippocampus:
                 report["clusters"] = len(clusters)
                 for topic, entries in clusters:
                     ops += self._shifted(self._propose(topic, entries, promote_hints, noise_hints, brief), len(ops))
+            if self._cfg.sleep.promote_satellites:
+                ops += self._shifted(self._propose_promotions(report), len(ops))
             ops = self._submittable(ops)
             report["operations"] = len(ops)
             if self._cut_offs:
@@ -2257,6 +2261,72 @@ class Hippocampus:
             out.append(op)
         return out
 
+    def _propose_promotions(self, report: dict[str, Any]) -> list[dict[str, Any]]:
+        """Glitter that gets strong enough becomes a core (the lifecycle design,
+        21 Oct 2026). Memory counts, per satellite, how often it was the episode
+        a core was found through; the ones past the bar are proposed as cores of
+        their own, retold by the model when it can and in their own words when
+        it cannot (the review view flags those; the reviewer retells on the last
+        attempt or denies). Nothing is promoted here: the operation is reviewed
+        like every other. Skipped, saying why in the report, on a Memory from
+        before the operation existed."""
+        cfg = self._cfg.sleep
+        try:
+            feats = (self._mem.health() or {}).get("features") or []
+        except Exception:  # noqa: BLE001 - unknown means no
+            feats = []
+        if "promote" not in feats:
+            report["promotions"] = {"skipped": "the installed Memory has no promote operation (no 'promote' in /health features)"}
+            return []
+        try:
+            hot = self._mem.hot_satellites(min_hits=cfg.promote_satellite_min_hits, limit=cfg.promote_satellites_per_sleep)
+        except MemoryError as e:
+            self._log(f"could not read the hot satellites: {e}")
+            report["promotions"] = {"skipped": f"hot satellites unreadable: {e}"}
+            return []
+        ops: list[dict[str, Any]] = []
+        for h in hot:
+            why, text = (None, None)
+            if self.model_configured:
+                why, text = self._retell_one({"id": h["id"], "content": h.get("content") or ""})
+            cores = ", ".join(str(c)[:8] for c in (h.get("cores") or [])) or "its core"
+            seen = f"recalled on its own {int(h.get('hits') or 0)} times as the episode behind {cores}"
+            if text:
+                rationale = f"{seen}; glitter this strong is a core in a satellite's coat. Retold above; the episode stays under both cores."
+            else:
+                how = {"model_failed": "the model did not answer", "no_text": "the model gave no text",
+                       "unchanged": "the model copied the episode", "not_shorter": "the model's retelling was not shorter",
+                       "ungrounded": "the model's retelling added things"}.get(why or "", "no model is configured")
+                rationale = (f"{seen}; glitter this strong is a core in a satellite's coat. These are the episode's own "
+                             f"words ({how}): deny with 'retell it', or retell it yourself on the last attempt.")
+            ops.append({"kind": "promote", "target_satellite_id": h["id"], "content": text or (h.get("content") or ""),
+                        "topic": h.get("topic"), "evidence_count": 1, "rationale": rationale})
+        report["promotions"] = {"proposed": len(ops), "retold": sum(1 for o in ops if "Retold above" in o["rationale"])}
+        if ops:
+            self._log(f"proposing {len(ops)} promotion(s): satellites recalled {cfg.promote_satellite_min_hits}+ times on their own")
+        return ops
+
+    def _redraft_promote(self, op: dict[str, Any]) -> list[dict[str, Any]]:
+        """A denied promote has no fragments to redraft from: the episode is
+        retold again with the critique. When the model cannot, the same words
+        come back with the reason, so the chain reaches its last attempt and
+        the reviewer can retell it there or deny it for good."""
+        sat_id = op.get("target_satellite_id")
+        sat = self._mem.entry(sat_id) if sat_id else None
+        if sat is None or (sat.get("metadata") or {}).get("kind") != "satellite" or (sat.get("metadata") or {}).get("promoted_to"):
+            self._withdrawn += 1
+            self._log(f"operation {op.get('index')}: the satellite it would promote is gone or already a core; withdrawn")
+            return []
+        why, text = self._retell_one({"id": sat_id, "content": sat.get("content") or ""}, critique=op.get("critique"))
+        if text:
+            rationale = "retold after the critique; the episode stays under both cores"
+        else:
+            rationale = (f"the model could not retell it after the critique ({why}); these are the episode's own words - "
+                         "retell it yourself on the last attempt, or deny it")
+        return [{"kind": "promote", "target_satellite_id": sat_id, "content": text or (sat.get("content") or ""),
+                 "topic": op.get("topic") or (sat.get("metadata") or {}).get("topic"), "evidence_count": 1,
+                 "rationale": rationale, "redraft_of": op.get("index")}]
+
     def _submittable(self, ops: list[dict[str, Any]]) -> list[dict[str, Any]]:
         """ops with target_op go only to a Memory that says it takes them
         (features on /health). An older Memory drops the unknown field and
@@ -2472,6 +2542,9 @@ class Hippocampus:
         pending = {int(o["index"]) for o in denied if o.get("index") is not None}
         out: list[dict[str, Any]] = []
         for op in denied:
+            if op.get("kind") == "promote":
+                out.extend(self._redraft_promote(op))
+                continue
             src = [shorts[i] for i in (op.get("source_short_ids") or []) if i in shorts]
             if op.get("kind") == "verbatim":
                 if any((x.get("metadata") or {}).get("verbatim") for x in src):

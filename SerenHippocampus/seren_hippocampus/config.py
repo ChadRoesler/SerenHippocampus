@@ -215,6 +215,15 @@ class SleepConfig(BaseModel):
     # cores carried one episode's evidence, because the brief waved
     # singletons through.
     hint_min_evidence: int = 1
+    # Glitter that gets strong enough becomes a core (Memory's promote operation,
+    # 8 Nov 2026): at sleep, satellites that were the episode a core was found
+    # through at least promote_satellite_min_hits times (Memory's recall ledger,
+    # GET /long/hot-satellites) are proposed as cores of their own, at most
+    # promote_satellites_per_sleep a night, retold by the model when it can and
+    # in their own words when it cannot. The reviewer decides, like any operation.
+    promote_satellites: bool = True
+    promote_satellite_min_hits: int = 3
+    promote_satellites_per_sleep: int = 3
     # The draft cap: attempts per chain, the last submitted terminal (the
     # reviewer may then edit on approve, and a denial ends the chain - no
     # endless draft/critique loop). Held to 1-10: 1 = one draft, no redraft.

@@ -91,6 +91,11 @@ sleep:
   context_shorts: 6        # aging: younger short-terms on the topic shown beside a pile, newest first
   context_chars: 300       # ...and how much of each (the aging ones are always shown whole)
   promote_min_evidence: 3  # short-terms a topic needs (aging + younger) before a new core is made from it; pins and verbatim override
+  # Glitter that gets strong enough becomes a core (8 Nov 2026): satellites recalled on their
+  # own this many times (Memory's recall ledger) are proposed as cores at sleep, a few a night.
+  promote_satellites: true
+  promote_satellite_min_hits: 3
+  promote_satellites_per_sleep: 3
   hint_min_evidence: 1     # flow all only: a matched promote hint lowers a topic's bar to this
   max_attempts: 3          # drafts per chain before the last one is submitted terminal
   candidate_cores: 5       # existing cores shown to the model per cluster

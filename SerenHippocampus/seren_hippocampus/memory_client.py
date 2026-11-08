@@ -96,6 +96,20 @@ class MemoryClient:
             return None
         return {**core, "satellites": int(got.get("count") or 0)}
 
+    def hot_satellites(self, min_hits: int = 3, limit: int = 20) -> list[dict[str, Any]]:
+        """Satellites recalled on their own at least min_hits times (Memory's recall
+        ledger), most recalled first: {id, content, topic, cores, hits, last_hit}."""
+        got = self._req("GET", "/long/hot-satellites", params={"min_hits": int(min_hits), "limit": int(limit)})
+        return list((got or {}).get("entries") or []) if isinstance(got, dict) else []
+
+    def entry(self, entry_id: str) -> Optional[dict[str, Any]]:
+        """One memory of any tier by id, or None."""
+        try:
+            got = self._req("GET", f"/memory/{entry_id}")
+        except MemoryError:
+            return None
+        return got if isinstance(got, dict) else None
+
     def long_entries(self, include_satellites: bool = True,
                      include_superseded: bool = False) -> list[dict[str, Any]]:
         """The whole shelf in one read: cores, and their satellites when asked
