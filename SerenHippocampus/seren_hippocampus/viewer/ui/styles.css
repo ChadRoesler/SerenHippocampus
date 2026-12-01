@@ -59,6 +59,11 @@ code.id { font-size: 11px; opacity: .6; }
 .bar { height: 6px; border-radius: 999px; background: var(--border); overflow: hidden; margin-top: 8px; }
 .bar i { display: block; height: 100%; background: var(--accent); transition: width .5s ease; }
 .badge.serving { color: var(--accent); }
+/* the quiet button beside the loud one (Delete next to Use it): same size and
+   line, so a shelf row stays one button tall - it once borrowed .btn.more and
+   its History margin, which pushed it up and padded every card */
+.btn.quiet { opacity: .7; }
+.btn.quiet:hover { opacity: 1; }
 
 /* the header pill when Memory is not answering */
 .head-pill.bad { color: #e06c75; border-color: #e06c75; }

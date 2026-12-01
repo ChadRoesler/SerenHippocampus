@@ -155,8 +155,24 @@ function renderAudit(a) {
             <td>${escapeHtml(m.drafts)}</td></tr>`).join('')}
         </table></div>` : `<div class="empty">No drafts yet.</div>`;
 
-    const cs = a.chains || [];
-    $('audit-chains').innerHTML = cs.length ? cs.map(c => {
+    renderChains(a);
+}
+
+// The chains, the newest `shown.chains` of them. The page asks /audit for only
+// that many (Memory builds every chain either way, but a hundred folded chains
+// is a lot of page), so "show more" past what came back asks again. Chains a
+// person has unfolded stay unfolded across the redraw.
+let lastAudit = { chains: [] };
+function chainKey(c) { return `${c.cluster_id}|${c.started_at}`; }
+
+function renderChains(a) {
+    lastAudit = a;
+    const el = $('audit-chains');
+    const open = new Set([...el.querySelectorAll('details[open][data-key]')].map(d => d.dataset.key));
+    const all = a.chains || [];
+    const total = Math.max(a.chain_count || 0, all.length);
+    const cs = all.slice(0, shown.chains);
+    el.innerHTML = cs.length ? cs.map(c => {
         const b = c.brief;
         const brief = !b ? `<div class="critique">no brief (a sleep by hand)</div>`
             : b.missing ? `<div class="critique">brief <code class="id">${escapeHtml(b.id)}</code> is gone</div>`
@@ -164,7 +180,8 @@ function renderAudit(a) {
                 ${(b.promote_hints || []).length ? ` · keep: ${escapeHtml(b.promote_hints.join(', '))}` : ''}
                 ${(b.noise_hints || []).length ? ` · noise: ${escapeHtml(b.noise_hints.join(', '))}` : ''}</div>`;
         const outcomeCls = c.outcome === 'landed' ? 'approved' : (c.outcome === 'ended denied' ? 'denied' : 'pending');
-        return `<details class="entry">
+        const key = chainKey(c);
+        return `<details class="entry" data-key="${escapeHtml(key)}"${open.has(key) ? ' open' : ''}>
             <summary class="meta"><span class="badge ${outcomeCls}">${escapeHtml(c.outcome)}</span>
                 <span>${escapeHtml(fmtTs(c.started_at))}</span><span>${escapeHtml(c.attempts.length)} attempt(s)</span>
                 <span>${escapeHtml(c.landed)} landed</span><code class="id">${escapeHtml(c.cluster_id)}</code></summary>
@@ -177,7 +194,7 @@ function renderAudit(a) {
                 ${(t.operations || []).map(op => opCard(op) + (op.edited_content ? `<div class="critique"><b style="color:#e5a03a">rewritten by the reviewer:</b> ${escapeHtml(op.edited_content)}</div>` : '')).join('')}
             </div>`).join('')}
         </details>`;
-    }).join('') : `<div class="empty">No chains yet.</div>`;
+    }).join('') + moreButton('chains', total) : `<div class="empty">No chains yet.</div>`;
 }
 
 function renderReplays(list) {
@@ -223,22 +240,31 @@ async function runReplay() {
     finally { btn.disabled = false; }
 }
 
-// History shows the last few of each thing, with a button for more, so the
-// page is short and the events are not buried under a day of tends. How
-// many are open is kept across the page's refreshes.
-const SHOW_STEP = 5;
-const shown = { sleep: SHOW_STEP, tend: SHOW_STEP, events: SHOW_STEP };
+// Long lists show the newest few, with a button for more, so the page is short
+// and the events are not buried under a day of tends: History's three lists
+// open on 5, the audit's chains and the Lyceum's trainings on 10, and each
+// press opens 10 older. How many are open is kept across the page's refreshes.
+const MORE_STEP = 10;
+const shown = { sleep: 5, tend: 5, events: 5, chains: 10, lyceum: 10 };
 let lastHist = { entries: [] }, lastEvents = { entries: [] };
 
-function showMore(what) {
-    shown[what] += SHOW_STEP * 2;
-    renderHistory(lastHist);
-    renderEvents(lastEvents);
+async function showMore(what) {
+    shown[what] += MORE_STEP;
+    if (what === 'sleep' || what === 'tend') renderHistory(lastHist);
+    else if (what === 'events') renderEvents(lastEvents);
+    else if (what === 'lyceum') renderLyceum();
+    else if (what === 'chains') {
+        // only what was asked for came back; past it, ask again
+        if ((lastAudit.chains || []).length < shown.chains) {
+            try { lastAudit = await api(`/audit?limit=${shown.chains}`); } catch (e) { /* keep what we have */ }
+        }
+        renderChains(lastAudit);
+    }
 }
 
 function moreButton(what, total) {
     const left = total - shown[what];
-    return left > 0 ? `<button class="btn more" onclick="showMore('${what}')">show ${Math.min(left, SHOW_STEP * 2)} more (${left} older)</button>` : '';
+    return left > 0 ? `<button class="btn more" onclick="showMore('${what}')">show ${Math.min(left, MORE_STEP)} more (${left} older)</button>` : '';
 }
 
 function renderEvents(ev) {
@@ -307,7 +333,7 @@ async function load() {
     try { events = await api('/events'); } catch (e) { events = { entries: [] }; }
     let audit = { chains: [], models: [] }, replays = { entries: [] };
     try { replays = await api('/replays'); } catch (e) { replays = { entries: [] }; }
-    try { audit = await api('/audit'); } catch (e) { audit = { chains: [], models: [], error: e.message }; }
+    try { audit = await api(`/audit?limit=${shown.chains}`); } catch (e) { audit = { chains: [], models: [], error: e.message }; }
     renderPills(root, status);
     renderOverview(root, status, queue);
     renderReports(status);
@@ -358,7 +384,7 @@ async function loadModels() {
             <span class="grow"><b>${escapeHtml(x.name)}</b> <span class="hint">${mb(x.size_mb)}</span></span>
             ${x.name === cur ? '<span class="badge serving">serving</span>'
               : `<button class="btn" onclick="useModel('${escapeHtml(x.name)}')">${x.name === prev ? 'Go back to it' : 'Use it'}</button>
-                 <button class="btn more" onclick="forgetModel('${escapeHtml(x.name)}')">Delete</button>`}
+                 <button class="btn quiet" onclick="forgetModel('${escapeHtml(x.name)}')">Delete</button>`}
             </div></div>`).join('');
     }
     if (f.state === 'fetching' || (f.state && f.state !== 'idle' && f.ended_at && Date.now() / 1000 - f.ended_at < 600)) {
@@ -371,20 +397,31 @@ async function loadModels() {
     }
     $('models-slot').innerHTML = html;
 
+    lastShelf = { m, cur, onBox, f };
+    renderLyceum();
+
+    clearTimeout(modelsPoll);
+    if (f.state === 'fetching' && $('models').classList.contains('active')) modelsPoll = setTimeout(loadModels, 2000);
+}
+
+// The Lyceum's trainings, newest first, the newest `shown.lyceum` of them.
+// /models brings them all; "show more" only opens more of what is here.
+let lastShelf = null;
+function renderLyceum() {
+    if (!lastShelf) return;
+    const { m, cur, onBox, f } = lastShelf;
     const ly = m.lyceum || {};
+    const trained = m.trained || [];
     $('lyceum-slot').innerHTML = !ly.configured
         ? `<div class="empty">No Lyceum is configured. Add a <code>lyceum:</code> block (url and bearer_token) to this service's config.</div>`
         : ly.error ? `<div class="err">The Lyceum: ${escapeHtml(ly.error)}</div>`
-        : !(m.trained || []).length ? `<div class="empty">Nothing finished with a GGUF in the Lyceum yet.</div>`
-        : m.trained.map(t => `<div class="entry"><div class="shelf-row">
+        : !trained.length ? `<div class="empty">Nothing finished with a GGUF in the Lyceum yet.</div>`
+        : trained.slice(0, shown.lyceum).map(t => `<div class="entry"><div class="shelf-row">
             <span class="grow"><b>${escapeHtml(t.name || t.job_id)}</b>
               <div class="hint">${escapeHtml(t.file)} · ${escapeHtml(mb(Math.round((t.bytes || 0) / 2 ** 20)))} · from ${escapeHtml(t.base_model || '?')} on ${escapeHtml(t.dataset || '?')}${t.eval_loss != null ? ` · held-back loss ${Number(t.eval_loss).toFixed(3)}` : ''} · ${relAge(t.created_at)}</div></span>
             ${onBox.has(t.file) ? (t.file === cur ? '<span class="badge serving">serving</span>' : `<button class="btn" onclick="useModel('${escapeHtml(t.file)}')">Use it</button>`)
               : `<button class="btn" ${f.state === 'fetching' ? 'disabled' : ''} onclick="fetchModel('${escapeHtml(t.job_id)}', '${escapeHtml(t.path)}')">Bring it over</button>`}
-            </div></div>`).join('');
-
-    clearTimeout(modelsPoll);
-    if (f.state === 'fetching' && $('models').classList.contains('active')) modelsPoll = setTimeout(loadModels, 2000);
+            </div></div>`).join('') + moreButton('lyceum', trained.length);
 }
 
 async function fetchModel(job, path) {
