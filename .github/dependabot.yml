@@ -16,11 +16,3 @@ updates:
       interval: "weekly"
     commit-message:
       prefix: "deps"
-
-  # Node deps for the VS Code extension.
-  - package-ecosystem: "npm"
-    directory: "/SerenHippocampusVSCode"
-    schedule:
-      interval: "weekly"
-    commit-message:
-      prefix: "deps(vscode)"
