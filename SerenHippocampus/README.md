@@ -390,7 +390,7 @@ your own.
 **Where the model lives decides the route.** Pick the first one that fits:
 
 | setup | on the hippocampus |
-|---|---|
+| --- | --- |
 | the model is on this box | `type: script` - the hippocampus runs the command itself |
 | the model's box runs an Observatory | `type: endpoint`, `url: http://<box>:7777/api/v1/system/ripple`, that Observatory's bearer |
 | there is a Lodestar | `type: endpoint` at Lodestar's `/api/v1/system/ripple`; Lodestar's `ripple.target` names the node (or `local`) |
