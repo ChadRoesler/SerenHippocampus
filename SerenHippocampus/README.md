@@ -22,12 +22,12 @@ for a release, so an older hippocampus keeps working against a newer
 Memory, not the other way round. A `notify.events` list that still names
 `docket_submitted` subscribes to `draft_submitted`.)
 
-| operation    | what it means                                                                 |
-|--------------|-------------------------------------------------------------------------------|
-| `new_core`   | a durable statement with the lesson in it                                     |
-| `attach`     | tonight's short-terms are more evidence for a core that exists; its evidence grows, its wording may be restated |
-| `supersede`  | yellow arrives; blue becomes a demoted satellite of yellow's story, still recallable through history |
-| `verbatim`   | "this deserves its own thing and must not be muddled" - one episode, kept word for word |
+| operation | what it means |
+| --- | --- |
+| `new_core` | a durable statement with the lesson in it |
+| `attach` | tonight's short-terms are more evidence for a core that exists; its evidence grows, its wording may be restated |
+| `supersede` | yellow arrives; blue becomes a demoted satellite of yellow's story, still recallable through history |
+| `verbatim` | "this deserves its own thing and must not be muddled" - one episode, kept word for word |
 
 Long-term is **a core and its surroundings**. Recall returns cores.
 Satellites are the supporting episodes with their dates; a superseded core
@@ -51,6 +51,7 @@ the emergency.
 
 The whole cycle, end to end:
 
+``` text
     a sleep starts            bedtime passes, or someone starts one by hand
     the hippocampus asks      "write me a brief?"              (the ripple)
     the main model answers    submit_brief, then nudge         "your turn"
@@ -61,6 +62,7 @@ The whole cycle, end to end:
                               edits as needed, and approves
     it lands                  written to long-term; near- and short-term age out;
                               the brief is consumed; the small model stops
+```
 
 Every few minutes (`tick_seconds`) one tick runs, two steps:
 
@@ -222,7 +224,7 @@ ripples back.
 The easy way to set it up is to name the server and the model file, and let
 the hippocampus build the command line itself:
 
-```yaml
+``` yaml
 model:
   url: "http://127.0.0.1:7200/v1"          # host and port for the server come from here
   lifecycle:
@@ -298,21 +300,21 @@ Seren service.
 
 ## API
 
-| route          | what                                                  |
-|----------------|-------------------------------------------------------|
-| `GET /`        | service, version, mode, whether a model is configured |
-| `GET /health`  | liveness, and whether Memory answers                  |
-| `GET /status`  | last sleep and last tend, intervals                   |
-| `POST /sleep`  | sleep now by hand, on the open brief; with none waiting it asks for one (`?without_brief=true` drafts unsteered). 409 if busy |
-| `POST /nudge`  | "your turn": run a tick now instead of at the next interval; returns at once |
-| `POST /tend`   | pick up denied operations now; cull chains that landed |
+| route | what |
+| --- | --- |
+| `GET /` | service, version, mode, whether a model is configured |
+| `GET /health` | liveness, and whether Memory answers |
+| `GET /status` | last sleep and last tend, intervals |
+| `POST /sleep` | sleep now by hand, on the open brief; with none waiting it asks for one (`?without_brief=true` drafts unsteered). 409 if busy |
+| `POST /nudge` | "your turn": run a tick now instead of at the next interval; returns at once |
+| `POST /tend` | pick up denied operations now; cull chains that landed |
 | `POST /retell` | a retell pass: the fattest cores that still are their episode, as one terminal draft (`limit`, `min_tokens`) |
-| `POST /check`  | check for a brief now; sleep on it if there is one    |
-| `GET /queue`   | what is waiting for review, read from Memory          |
-| `GET /history` | the last runs, newest first                           |
-| `GET /events`  | what happened, newest first, and whether it was sent  |
-| `GET /viewer`  | the window (below)                                    |
-| `/mcp`         | the MCP tools (below), with the `[mcp]` extra         |
+| `POST /check` | check for a brief now; sleep on it if there is one |
+| `GET /queue` | what is waiting for review, read from Memory |
+| `GET /history` | the last runs, newest first |
+| `GET /events` | what happened, newest first, and whether it was sent |
+| `GET /viewer` | the window (below) |
+| `/mcp` | the MCP tools (below), with the `[mcp]` extra |
 
 ## The tools, for the main model
 
@@ -324,21 +326,21 @@ model even up. With `pip install seren-hippocampus[mcp]` (Starwright:
 `--mcp` / `-Mcp`) the same process serves an MCP endpoint at `/mcp`, behind
 the same bearer as every other route:
 
-| tool            | what                                                                    |
-|-----------------|-------------------------------------------------------------------------|
-| `sleep_status`  | where it stands in one call: last sleep and tend, bedtime, a brief waiting, a chain open, drafts to review, the model up or down - and a sentence saying so |
-| `sleep_now`     | sleep now on the open brief; with none waiting it asks for one (`without_brief=true` drafts unsteered) |
-| `nudge`         | "your turn": the last thing to call after `submit_brief` or `review_draft`. Returns at once; the hippocampus carries on now |
-| `tend_now`      | redraft what was just denied, cull chains that landed, now instead of next tick |
-| `retell_now`    | a retell pass: up to `limit` cores of `min_tokens` or more that carry no episode yet, retold by the small model as one terminal draft for your review |
-| `check_now`     | one tick by hand: purge, then sleep only if the gate is really open      |
-| `sleep_history` | the last runs, newest first                                             |
-| `audit_sleeps`  | per-model numbers and the last few chains - verdicts and critiques, not the wording (that is Memory's `audit_drafts`) |
-| `list_replays`  | which drafts kept their prompts                                         |
-| `replay_draft`  | one draft's prompts on a candidate model, side by side; nothing reaches Memory |
-| `voice_card`    | the voice card the prompts carry: its text, version, and why (opt in - see below) |
-| `set_voice_card` | write a new version of it; the old ones are kept                      |
-| `voice_card_history` | every version, newest first                                      |
+| tool | what |
+| --- | --- |
+| `sleep_status` | where it stands in one call: last sleep and tend, bedtime, a brief waiting, a chain open, drafts to review, the model up or down - and a sentence saying so |
+| `sleep_now` | sleep now on the open brief; with none waiting it asks for one (`without_brief=true` drafts unsteered) |
+| `nudge` | "your turn": the last thing to call after `submit_brief` or `review_draft`. Returns at once; the hippocampus carries on now |
+| `tend_now` | redraft what was just denied, cull chains that landed, now instead of next tick |
+| `retell_now` | a retell pass: up to `limit` cores of `min_tokens` or more that carry no episode yet, retold by the small model as one terminal draft for your review |
+| `check_now` | one tick by hand: purge, then sleep only if the gate is really open |
+| `sleep_history` | the last runs, newest first |
+| `audit_sleeps` | per-model numbers and the last few chains - verdicts and critiques, not the wording (that is Memory's `audit_drafts`) |
+| `list_replays` | which drafts kept their prompts |
+| `replay_draft` | one draft's prompts on a candidate model, side by side; nothing reaches Memory |
+| `voice_card` | the voice card the prompts carry: its text, version, and why (opt in - see below) |
+| `set_voice_card` | write a new version of it; the old ones are kept |
+| `voice_card_history` | every version, newest first |
 
 A sleep or tend already running comes back as `busy`, and a Memory that
 does not answer as a message - not an exception, and not a failed sleep on
@@ -371,10 +373,12 @@ Named for the sharp-wave ripples a sleeping hippocampus fires to reach the
 cortex. The woken model answers with its Memory tools (`submit_brief`,
 `get_draft`, `review_draft`), so the cycle runs on its own:
 
+``` text
     hippocampus: "it's bedtime - want to write a brief?"   -> the model writes one, and nudges
     hippocampus: "I drafted tonight's memories - review?"  -> approve, or deny with a critique; nudge
     hippocampus: "redrafted what you denied - again?"      -> ...until it lands
     hippocampus: "this is the last attempt"                -> take the best, edit, approve
+```
 
 It fires on `brief_requested`, `draft_submitted`, `tend_resubmitted` and
 `brief_unmatched` (`ripple.events`), one at a time per event, and each event
@@ -444,7 +448,7 @@ Starwright flags: `--ripple script|endpoint|off` (a dropdown in the TUI),
 ## The voice card: whose memories these are
 
 A small drafting model writes long-term memory *about* someone, in its own
-voice. Seen live: a dream the user told the assistant came back as "<the
+voice. Seen live: a dream the user told the assistant came back as "\<the
 assistant> has wild black hair ... her identity" - third person, the wrong
 pronouns, and someone else's dream turned into a fact. As the assistant put
 it, the difference between remembering something and having it written down
@@ -507,4 +511,3 @@ under as well as the new one. A denied promote is retold again with the
 critique; when the model still cannot, the same words come back so the chain
 reaches its last attempt and the reviewer retells it there or lets it go.
 Skipped, and said so in the sleep report, on a Memory from before the operation.
-
