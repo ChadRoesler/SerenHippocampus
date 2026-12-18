@@ -59,7 +59,14 @@ def create_app(config: Optional[HippocampusConfig] = None,
                 cfg.backup.restore_from, cfg.backup.restore_reason,
                 cfg.resolved_backup_dir() / "seren-hippocampus",
                 log=lambda m: print(f"[seren-hippocampus] {m}"))
-        app.state.hippocampus = Hippocampus(cfg, mem)
+        loci = None
+        if (cfg.loci.url or "").strip():
+            # the store of facts, asked directly: every sleep sets the short-term
+            # memories against it (seren_hippocampus.checks)
+            from .loci_client import LociClient
+            loci = LociClient(cfg.loci.url, bearer=cfg.loci.resolve_bearer(), timeout=cfg.loci.timeout_seconds)
+        app.state.loci = loci
+        app.state.hippocampus = Hippocampus(cfg, mem, loci=loci)
         # "is there a newer seren-hippocampus" - core in Meninges, always built.
         from seren_meninges.updates import UpdateChecker
         app.state.updates = UpdateChecker(

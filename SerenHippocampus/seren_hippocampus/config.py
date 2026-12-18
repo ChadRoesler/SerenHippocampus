@@ -75,6 +75,45 @@ class LyceumTarget(BaseModel):
                              env_var=self.bearer_token_env or None)
 
 
+class LociTarget(BaseModel):
+    """SerenLoci, the store of facts, and the bearer presented to it. Optional:
+    with no url nothing is set against the facts and nothing below is read.
+    With it, every sleep asks where a short-term memory and a fact sit close
+    (seren_hippocampus.checks). Asked directly, never through a Callosum."""
+    url: str = ""
+    bearer_token: str = Field(default="", repr=False)
+    bearer_token_env: str = ""
+    bearer_token_keyring: str = ""
+    timeout_seconds: float = 30.0
+
+    def resolve_bearer(self) -> str:
+        return resolve_token(inline=self.bearer_token or None,
+                             keyring_ref=self.bearer_token_keyring or None,
+                             env_var=self.bearer_token_env or None)
+
+
+class CheckConfig(BaseModel):
+    """A memory set against the facts (seren_hippocampus.checks). Read only
+    when loci.url is set."""
+    enabled: bool = True
+    # How near a sentence must sit to a fact to be asked about, as the fact
+    # store's own raw_distance (lower is nearer; 1.0 is about a cosine of 0.5).
+    # Nearness finds the neighbourhood, not the claim: on one house the one real
+    # conflict in a sample sat below two same-topic neighbours, so this is set
+    # wide and the answer does the deciding.
+    max_distance: float = 1.0
+    # The most questions one sleep asks, nearest first. Each is a line for the
+    # reviewer to read; what is left over is asked at a later sleep.
+    max_pairs: int = 20
+    # A memory is asked about a sentence at a time, the first this many of them,
+    # and a sentence shorter than this is not asked about on its own.
+    max_sentences: int = 12
+    min_sentence_chars: int = 25
+    # Ask the small model for a guess at each answer, where there is a model.
+    # The guess rides beside the question and is never the answer.
+    guess: bool = True
+
+
 class ModelLifecycleConfig(BaseModel):
     """Start the small model when it is needed, stop it when it is not.
     See seren_hippocampus.model_lifecycle for the why (a Nano floor, a 4 GB
@@ -423,6 +462,8 @@ class HippocampusConfig(BaseModel):
     updates: UpdatesConfig = Field(default_factory=UpdatesConfig)
     backup: BackupConfig = Field(default_factory=BackupConfig)
     lyceum: LyceumTarget = Field(default_factory=LyceumTarget)
+    loci: LociTarget = Field(default_factory=LociTarget)
+    check: CheckConfig = Field(default_factory=CheckConfig)
 
     def resolved_backup_dir(self) -> Path:
         if self.backup.dir.strip():
@@ -550,6 +591,8 @@ def load_config(explicit_path: Optional[str] = None) -> HippocampusConfig:
         voice=_block(VoiceConfig, data.get("voice"), "voice"),          # type: ignore[arg-type]
         backup=_block(BackupConfig, data.get("backup"), "backup"),      # type: ignore[arg-type]
         lyceum=_block(LyceumTarget, data.get("lyceum"), "lyceum"),      # type: ignore[arg-type]
+        loci=_block(LociTarget, data.get("loci"), "loci"),              # type: ignore[arg-type]
+        check=_block(CheckConfig, data.get("check"), "check"),          # type: ignore[arg-type]
     )
     off = os.getenv(f"{ENV_PREFIX}_UPDATES_ENABLED")
     if off is not None:

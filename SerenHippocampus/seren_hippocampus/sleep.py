@@ -67,6 +67,8 @@ from seren_sinew.atomic import write_json
 from seren_sinew.request_log import request_id_hooks, request_id_scope
 
 from .config import HippocampusConfig
+from . import checks as cx
+from .loci_client import LociClient, LociError
 from .memory_client import MemoryClient, MemoryError
 from .model_lifecycle import ModelLifecycle, ModelUnavailable
 from .ripple import Ripple
@@ -395,9 +397,11 @@ class Busy(RuntimeError):
 
 class Hippocampus:
     def __init__(self, cfg: HippocampusConfig, memory: MemoryClient, log=None,
-                 notify_transport: Optional[httpx.BaseTransport] = None):
+                 notify_transport: Optional[httpx.BaseTransport] = None,
+                 loci: Optional[LociClient] = None):
         self._cfg = cfg
         self._mem = memory
+        self._loci = loci                                  # the store of facts, when one is named (checks.py)
         self._log = log or (lambda m: print(f"[seren-hippocampus] {m}"))
         self._lock = threading.Lock()
         self._notify_transport = notify_transport
@@ -1172,6 +1176,20 @@ class Hippocampus:
                             if x["id"] not in held_now]
                 report["quiet"] = not free_now
 
+            # 1b. the memories set against the facts (seren_hippocampus.checks).
+            # What is asked tonight; and a memory that is asked about gets no
+            # verdict of its own tonight - it is decided once the answer is in.
+            checks, asked_ids = self._check_against_facts(
+                held_now, report, first={x["id"] for x in aging_now} if aging_flow else set())
+            if asked_ids and aging_flow:
+                waits = [x for x in aging_now if x["id"] in asked_ids]
+                if waits:
+                    aging_now = [x for x in aging_now if x["id"] not in asked_ids]
+                    report["aging"] = len(aging_now)
+                    report["aging_deferred"] = len(waits)
+            if checks:
+                report["quiet"] = False
+
             # 2. the brief: the gate that opened this sleep (or none, by hand)
             if report["brief_requested"]:
                 answered = bool(brief and not brief.get("_pulled"))
@@ -1201,7 +1219,7 @@ class Hippocampus:
             else:
                 shorts = self._mem.shorts(limit=self._cfg.sleep.max_entries_per_run)
                 held = self._held_short_ids()
-                free = [s for s in shorts if s["id"] not in held]
+                free = [s for s in shorts if s["id"] not in held and s["id"] not in asked_ids]
                 report["held_back"] = len(shorts) - len(free)
                 clusters = cluster_by_tags(free)
                 report["clusters"] = len(clusters)
@@ -1210,6 +1228,7 @@ class Hippocampus:
             if self._cfg.sleep.promote_satellites:
                 ops += self._shifted(self._propose_promotions(report), len(ops))
             ops = self._submittable(ops)
+            ops += checks                                  # questions: no targets, so nothing to shift
             report["operations"] = len(ops)
             if self._cut_offs:
                 # Answers that ran out of tokens: their finished operations were
@@ -1247,7 +1266,9 @@ class Hippocampus:
                 try:
                     note = self._mem.add_near(
                         f"A draft with {len(ops)} operation(s) waits for your review: review_draft "
-                        f"{out.get('id')}. Approve or deny each operation; a denial needs a critique.",
+                        f"{out.get('id')}. Approve or deny each operation; a denial needs a critique."
+                        + (f" {len(checks)} of them ask a question about a memory and a fact, and are answered "
+                           f"with a label." if checks else ""),
                         topic="hippocampus, review", trigger_type="always")
                     note_id = note.get("id")
                     notes = dict(self.state.get("review_notes") or {})
@@ -2366,6 +2387,161 @@ class Hippocampus:
         topics = sorted({op.get("topic") or "untagged" for op in ops})
         return f"{', '.join(parts)} across {', '.join(topics)[:200]}"
 
+    # ── a memory set against the facts (seren_hippocampus.checks) ─────────
+    def _check_against_facts(self, held: set[str], report: dict[str, Any],
+                             first: Optional[set[str]] = None) -> tuple[list[dict[str, Any]], set[str]]:
+        """Tonight's questions, and the memories that wait on them: (`check`
+        operations for the draft, at most check.max_pairs; the ids of every
+        memory with a pair near and not yet asked). Every short-term that
+        nothing holds is set against the fact store sentence by sentence; a
+        pair Memory has already marked as asked is passed over.
+
+        The memories in `first` (the ones at the end of their week) are asked
+        about before any other, nearest first, then the rest. A memory in the
+        second set that the night's questions did not reach is in it all the
+        same: it is not decided with a question about it unasked.
+
+        Nothing, with no fact store named, with the checks off, on a Memory
+        that does not take the operation, or when the fact store does not
+        answer (said in the report: a night without questions is not a night
+        with none to ask)."""
+        cfg = self._cfg.check
+        first = first or set()
+        if self._loci is None or not cfg.enabled:
+            return [], set()
+        try:
+            takes = "check_ops" in (self._mem.health().get("features") or [])
+        except Exception:  # noqa: BLE001 - unknown means no
+            takes = False
+        if not takes:
+            report["checks"] = {"asked": 0, "why_none": "memory does not take check operations (an older build)"}
+            return [], set()
+        found: list[tuple[float, dict[str, Any], str, dict[str, Any]]] = []
+        memories = searches = 0
+        try:
+            for s in self._mem.shorts(limit=100_000):
+                meta = s.get("metadata") or {}
+                if s["id"] in held or meta.get("held_for"):
+                    continue                           # spoken for by a draft, or already waiting on a fact
+                done = cx.asked_already(s)
+                best: dict[str, tuple[float, str, dict[str, Any]]] = {}
+                memories += 1
+                for sentence in cx.sentences(s.get("content"), cfg.min_sentence_chars, cfg.max_sentences):
+                    searches += 1
+                    for hit in self._loci.search(sentence, n=3):
+                        dist = hit.get("raw_distance")
+                        if dist is None or float(dist) > cfg.max_distance or not hit.get("live", True):
+                            continue                   # no vector lane to measure by, too far, or retired
+                        t = cx.token(hit)
+                        if t not in done and (t not in best or float(dist) < best[t][0]):
+                            best[t] = (float(dist), sentence, hit)
+                found += [(dist, s, sentence, hit) for dist, sentence, hit in best.values()]
+        except LociError as e:
+            self._log(f"the fact store did not answer; no memory is set against it tonight: {e}")
+            report["checks"] = {"asked": 0, "why_none": f"the fact store did not answer: {e}"}
+            return [], set()
+        found.sort(key=lambda p: (p[1]["id"] not in first, p[0]))
+        waiting = {p[1]["id"] for p in found}
+        ops: list[dict[str, Any]] = []
+        guessing = cfg.guess and self.model_configured
+        for dist, s, sentence, hit in found[: max(0, int(cfg.max_pairs))]:
+            meta = s.get("metadata") or {}
+            said_at = float(meta.get("ts") or 0) or None
+            stands = cx.stands_since(hit)
+            newer = None if not (said_at and stands) else ("memory" if said_at > stands else "fact")
+            guess = self._guess_label(sentence, hit) if guessing else None
+            ops.append({"kind": "check", "content": sentence, "topic": meta.get("topic"),
+                        "rationale": f"sits {dist:.2f} from {hit.get('project')}/{hit.get('key')}"
+                                     + (f"; the small model's guess: {guess}" if guess else ""),
+                        "check": {"memory_id": s["id"], "store": "loci", "project": hit.get("project"),
+                                  "key": hit.get("key"), "fact_id": hit.get("id"), "value": hit.get("value"),
+                                  "why": hit.get("why"), "memory_at": said_at, "stands_since": stands,
+                                  "newer": newer, "distance": round(dist, 4), "guess": guess}})
+        report["checks"] = {"memories": memories, "searches": searches, "near": len(found), "asked": len(ops),
+                            "guessed": sum(1 for op in ops if op["check"]["guess"])}
+        if ops:
+            self._log(f"set {memories} memories against the facts: {len(found)} pair(s) near and not asked before, "
+                      f"asking about {len(ops)}")
+        return ops, waiting
+
+    def _guess_label(self, sentence: str, hit: dict[str, Any]) -> Optional[str]:
+        """The small model's guess at one answer, or None when it gives none.
+        A guess that fails costs the question nothing: it is asked without one."""
+        try:
+            raw = self._call_model(cx.label_prompt(cx.fact_line(hit.get("project"), hit.get("key"), hit.get("value")),
+                                                   sentence), max_tokens=8)
+        except Exception as e:  # noqa: BLE001
+            self._log(f"no guess for a check ({type(e).__name__}: {e})")
+            return None
+        return cx.read_label(raw)
+
+    def _held_words(self, row: dict[str, Any]) -> tuple[str, Optional[float]]:
+        """What a held memory said that differed, and when: the sentence its
+        check asked about (from the draft that held it), else the memory."""
+        meta = row.get("metadata") or {}
+        said = None
+        if meta.get("held_by_draft"):
+            try:
+                for op in (self._mem.draft(str(meta["held_by_draft"])).get("operations") or []):
+                    chk = op.get("check") or {}
+                    if op.get("kind") == "check" and str(chk.get("memory_id")) == row["id"] and chk.get("label") == "different":
+                        said = op.get("content")
+                        break
+            except MemoryError:
+                pass
+        return said or clip(row.get("content"), 300), (float(meta.get("ts") or 0) or None)
+
+    def _tend_holds(self, report: dict[str, Any]) -> None:
+        """Every memory Memory holds for a fact, looked after from Memory's own
+        list so nothing depends on having been here when it was held: one not
+        yet said to the fact store gets its recheck raised there; one whose
+        recheck no longer stands (the fact was written again, or said to still
+        hold) is let go, to age like any other. No model is needed."""
+        if self._loci is None:
+            return
+        try:
+            held = self._mem.held()
+        except MemoryError:
+            return                                     # a Memory from before holds: nothing to look after
+        flags = dict(self.state.get("check_flags") or {})
+        raised: list[str] = []
+        released: list[str] = []
+        still: set[str] = set()
+        for row in held:
+            where = str((row.get("metadata") or {}).get("held_for") or "")
+            if not where.startswith("loci:"):
+                continue
+            mid = row["id"]
+            still.add(mid)
+            project, _, key = where[len("loci:"):].partition("/")
+            try:
+                if mid not in flags:
+                    said, said_at = self._held_words(row)
+                    got = self._loci.raise_recheck(project, key, ref=mid, note=said, at=said_at)
+                    if got is None or (not got.get("raised") and got.get("why") != "already raised"):
+                        # no live fact there any more, or it was written or confirmed since
+                        # the memory was: the fact has been looked at, and nothing waits on it
+                        self._mem.release_hold(mid)
+                        released.append(mid)
+                        continue
+                    flags[mid] = where
+                    raised.append(mid)
+                    self._emit("recheck_raised", memory_id=mid, fact=where)
+                elif not self._loci.flag_stands(project, key, ref=mid):
+                    self._mem.release_hold(mid)
+                    flags.pop(mid, None)
+                    released.append(mid)
+                    self._emit("hold_released", memory_id=mid, fact=where)
+            except LociError as e:
+                self._log(f"could not ask the fact store about what a held memory waits on: {e}")
+                break
+        for mid in [m for m in flags if m not in still]:
+            flags.pop(mid)                             # no longer held: released some other way, or gone
+        self.state["check_flags"] = flags
+        if raised or released:
+            report["holds"] = {"raised": raised, "released": released}
+            self._log(f"held memories: {len(raised)} recheck(s) raised on facts, {len(released)} let go")
+
     # ── tend ──────────────────────────────────────────────────────────────
     def _tend(self, redraft: bool = True) -> dict[str, Any]:
         start = time.time()
@@ -2440,6 +2616,7 @@ class Hippocampus:
                 self._emit("tend_resubmitted", draft_id=out.get("id"), cluster_id=cluster_id,
                            attempt=attempt, operations=len(new_ops),
                            terminal=attempt >= self._cfg.sleep.max_attempts)
+            self._tend_holds(report)
         except (MemoryError, Exception) as e:  # noqa: BLE001
             report["error"] = f"{type(e).__name__}: {e}"
             self._log(f"tend error: {report['error']}")

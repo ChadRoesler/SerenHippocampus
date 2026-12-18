@@ -273,6 +273,59 @@ nothing is lost and `undo_restate` brings it back. The reviewer approves,
 approves with their own `edited_content`, or denies. One chain at a time,
 like a sleep; needs the model.
 
+## A memory set against the facts
+
+A memory and a fact can disagree. When the fact is the newer word, the memory
+is history and nothing is wrong. When the **memory** is the newer word, the
+fact is behind, and the memory may be the only place the newer word is, a week
+from being let go. Name a store of facts and every sleep looks:
+
+```yaml
+loci:
+  url: http://127.0.0.1:7422      # SerenLoci, asked directly, never through a Callosum
+check:
+  max_distance: 1.0               # how near a sentence must sit to a fact to be asked about
+  max_pairs: 20                   # the most questions one sleep asks, nearest first
+```
+
+- **Every short-term, every night, a sentence at a time.** A long memory
+  smears across everything it mentions; a sentence does not. A pair is asked
+  once: Memory marks the memory with each fact it was set against, by the
+  fact's own id, so a fact that changes is asked about again and nothing here
+  has to notice.
+- **It asks, it does not decide.** What sits close goes into the night's draft
+  as a `check` operation: the sentence, the fact as it reads, which of the two
+  is the newer word, and the small model's guess when there is a model. The
+  reviewer answers with a label: `same`, `different` or `neither`. Nearness
+  finds the neighbourhood and not the claim, and a small model's label is a
+  guess: on one house's 68 hand-labelled pairs a 1.7B drafting model with four
+  worked examples got 47 right, found 2 of 6 real conflicts and raised 4 false
+  ones. So the guess rides beside the question and is never the answer.
+- **No model, no problem.** With no model the question arrives with no guess
+  and the reviewer decides, which is the whole of it wherever nobody can train
+  a model of their own. The review is the one every draft already gets, so
+  whatever wakes a reviewer for a draft delivers the questions too.
+- **An aging memory is asked about before it is decided.** The memories at
+  the end of their week are asked about first. One with a question in
+  tonight's draft gets no verdict tonight, and neither does one the night's
+  questions did not reach: it is decided at a later sleep, with the answer in.
+- **"different", and the memory is newer.** Memory holds the memory in
+  short-term. The next tend raises a recheck on the fact in Loci (once: who
+  says so, which memory, the sentence), and when the fact has been looked at,
+  written again or said to still hold, the memory is let go to age like any
+  other. A fact confirmed since, or gone, has nothing waiting on it. Which of
+  the two is right is never decided here: that belongs to whoever lives in the
+  fact store.
+- **The lessons.** Every answered check is an example for the small model, the
+  question as it is asked and the label the reviewer gave, in the same
+  `/training-set.jsonl` the Lyceum already imports.
+
+It needs a Memory that takes the operation (the release after 5.18.0) and a
+Loci with a vector finder and claim dates (5.15 or later); with either missing the sleep
+goes on without questions and its report says why (`checks.why_none`). The
+hippocampus's own searches of Memory no longer count in Memory's recall
+ledger: looking for the nearest cores while drafting is not recalling.
+
 ## Mechanical mode
 
 With no model configured (`model.url: ""`) the hippocampus still sleeps:
@@ -492,7 +545,10 @@ python -m pytest tests -q
 
 The tests run the **real SerenMemory app in-process** behind the
 hippocampus's HTTP client, so what they exercise is the contract between the
-two services. Only the small model is faked.
+two services. Only the small model is faked. `tests/test_fact_checks.py` sets
+memories against a stand-in fact store; `tests/test_fact_checks_real_loci.py`
+runs the same road with the real SerenLoci app as well, and is skipped where
+seren-loci is not installed.
 
 ## License
 

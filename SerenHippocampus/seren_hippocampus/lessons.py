@@ -178,6 +178,15 @@ def consolidator_set(h: Any, mem: Any, recover: bool = False, redrafts: bool = F
         rows += rrows
         why_skip.update({f"redraft: {k}": v for k, v in rreport["skipped"].items()})
         kinds.update({f"redraft {k}": v for k, v in rreport["kinds"].items()})
+    # Every answered check: the question the small model is asked about a
+    # sentence and a fact, and the label the reviewer gave (checks.py).
+    from .checks import label_lessons
+    try:
+        lrows, labels = label_lessons(mem.drafts(limit=100_000))
+    except Exception:  # noqa: BLE001 - a Memory that cannot list them has no such lessons
+        lrows, labels = [], {}
+    rows += lrows
+    kinds.update({f"label {k}": v for k, v in labels.items()})
     lens = sorted(len(r["messages"][0]["content"]) + len(r["messages"][1]["content"]) for r in rows)
     report = {"examples": len(rows), "calls_read": len(calls), "skipped": dict(why_skip),
               "operations_by_kind": dict(kinds), "dated_fragments": len(born),

@@ -139,3 +139,25 @@ voice:
   # and every version is kept beside the state file, in voice.json.
   enabled: false
   max_chars: 1500                 # it rides in every prompt a small model reads
+
+# The store of facts (SerenLoci). Optional: with no url, nothing below is read
+# and no memory is set against a fact. With it, every sleep asks, sentence by
+# sentence, where a short-term memory sits close to a fact, and puts what it
+# finds into the night's draft as a question for the reviewer (same, different
+# or neither). "different", where the memory is the newer word, holds the
+# memory in short-term and raises a recheck on the fact. Asked directly,
+# never through a Corpus Callosum. Needs a Loci with a vector finder.
+loci:
+  url: ""                         # e.g. http://127.0.0.1:7422
+  # bearer_token_env: SEREN_LOCI_TOKEN
+  # bearer_token_keyring: "seren-loci/bearer"
+  # bearer_token: ""
+  timeout_seconds: 30
+
+check:
+  enabled: true                   # read only when loci.url is set
+  max_distance: 1.0               # how near a sentence must sit to a fact to be asked about (lower is nearer)
+  max_pairs: 20                   # the most questions one sleep asks, nearest first
+  max_sentences: 12               # a memory is asked about its first this many sentences
+  min_sentence_chars: 25          # a shorter sentence is not asked about on its own
+  guess: true                     # the small model's guess rides beside each question, where there is a model

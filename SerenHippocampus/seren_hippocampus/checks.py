@@ -1,0 +1,152 @@
+"""
+seren_hippocampus.checks
+════════════════════════════════════════════════════════════════════════
+
+A memory set against the facts (17 Dec 2026).
+
+A memory and a fact can disagree. When the fact is the newer word the memory
+is history, and nothing is wrong. When the MEMORY is the newer word, the fact
+is behind and the memory may be the only place the newer word is - and a
+memory at the end of its week is about to be let go. So every sleep, each
+short-term memory is set against the store of facts (SerenLoci), sentence by
+sentence, and wherever a sentence sits near a fact it has not been set against
+before, the sleep ASKS: a `check` operation in the night's draft, answered by
+the reviewer with a label - same, different, neither.
+
+WHO DECIDES WHAT.
+- nearness finds the pair: the fact store's own search, asked directly. It
+  finds the neighbourhood and not the claim (measured, 15 Dec 2026: the one
+  real conflict in a sample sat below two same-topic neighbours), so it only
+  picks what to ask about
+- the small model may GUESS the label, and the guess rides beside the question.
+  Measured on 68 hand-labelled pairs (16 Dec 2026), a 1.7B drafting model with
+  four worked examples got 47 right, found 2 of 6 real conflicts and raised 4
+  false ones: a guess, and never a verdict. With no model there is no guess
+- the reviewer answers. Where nobody can train a small model, that is the
+  whole of it, and nothing here needs one
+- which of the two is RIGHT is nobody's here. A "different" where the memory is
+  the newer holds the memory in short-term and raises a recheck on the fact;
+  whoever lives in the fact store settles it there
+
+WHY EVERY SHORT-TERM, EVERY NIGHT. A pair is asked once: Memory marks a memory
+with each fact it was set against, by the fact's own id. A fact that changes
+has a new id, so the memories near it are asked again without anything having
+to notice the change; a new memory has no marks at all. Nothing is kept here
+to say what was looked at, and nearness is a few milliseconds a sentence.
+
+AN AGING MEMORY IS ASKED ABOUT BEFORE IT IS DECIDED. One with a question in
+tonight's draft gets no verdict tonight: letting it go while asking whether it
+is the newer word would answer the question by losing it. It is decided at
+the next sleep, with the answer in.
+
+THE LESSONS. Every answered check is an example for the small model: the
+prompt below with the fact and the sentence, and the label the reviewer gave.
+They ride in the same training set as the drafting lessons.
+"""
+from __future__ import annotations
+
+import json
+import re
+from collections import Counter
+from typing import Any, Optional
+
+LABELS = ("same", "different", "neither")
+
+RULES = """Compare one SENTENCE with one FACT and answer with a single word.
+
+same: the sentence says what the fact says.
+different: the sentence is about the same thing as the fact and says something the fact does not agree with, such as another value, a change or a correction.
+neither: the sentence is about something else, or it is a question or a plan, or it neither agrees nor disagrees with the fact.
+"""
+
+# Four worked examples. Without them the same model called "neither" once in
+# thirty-eight; with them, twenty-eight times (16 Dec 2026).
+SHOTS = """
+FACT: house/door: The door is green.
+SENTENCE: We painted the door green last spring.
+Answer: same
+
+FACT: house/door: The door is green.
+SENTENCE: The door has been red since Tuesday.
+Answer: different
+
+FACT: house/door: The door is green.
+SENTENCE: Should we paint the door, or leave it until the fence is done?
+Answer: neither
+
+FACT: house/door: The door is green.
+SENTENCE: The gate squeaks when it rains.
+Answer: neither
+"""
+
+
+def sentences(text: Any, min_chars: int = 25, cap: int = 12) -> list[str]:
+    """A memory as the sentences worth asking about: a long memory smears
+    across everything it mentions, and a sentence does not. A memory with no
+    sentence long enough is asked about whole."""
+    whole = " ".join(str(text or "").split())
+    parts = [p.strip() for p in re.split(r"(?<=[.!?])\s+", whole) if len(p.strip()) >= min_chars]
+    return (parts or ([whole] if whole else []))[: max(1, int(cap))]
+
+
+def fact_line(project: Any, key: Any, value: Any) -> str:
+    return f"{project or '*'}/{key}: {' '.join(str(value or '').split())}"
+
+
+def label_prompt(fact: str, sentence: str) -> str:
+    return f"{RULES}{SHOTS}\nFACT: {fact}\nSENTENCE: {' '.join(str(sentence or '').split())}\nAnswer:"
+
+
+def read_label(answer: Any) -> Optional[str]:
+    """The first of the three words in an answer, or None."""
+    low = str(answer or "").strip().lower()
+    found = [(low.find(w), w) for w in LABELS if w in low]
+    return min(found)[1] if found else None
+
+
+def token(hit: dict[str, Any]) -> str:
+    """How Memory marks a memory as set against this value of this fact."""
+    at = f"loci:{hit.get('project') or '*'}/{hit.get('key')}"
+    return f"{at}#{hit['id']}" if hit.get("id") else at
+
+
+def asked_already(short: dict[str, Any]) -> set[str]:
+    """The facts a memory has been set against (metadata.checked)."""
+    got = (short.get("metadata") or {}).get("checked")
+    if isinstance(got, str):
+        try:
+            got = json.loads(got)
+        except ValueError:
+            got = [got]
+    return {str(x) for x in (got if isinstance(got, list) else [])}
+
+
+def stands_since(hit: dict[str, Any]) -> Optional[float]:
+    """When a fact last became the word on its subject: the later of when its
+    claim was made and when it was last confirmed. None from a fact store that
+    does not say (one from before the dates), and then nobody is called newer."""
+    dates = [float(x) for x in (hit.get("claimed_at"), hit.get("confirmed_at")) if x]
+    return max(dates) if dates else None
+
+
+def label_lessons(drafts: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], dict[str, int]]:
+    """Every answered check as an example: the prompt the small model is given,
+    and the label the reviewer gave. (rows, how many of each label.)"""
+    rows: list[dict[str, Any]] = []
+    counts: Counter = Counter()
+    seen: set[tuple[str, str, str]] = set()
+    for d in drafts or []:
+        for op in d.get("operations") or []:
+            chk = op.get("check") or {}
+            label = chk.get("label")
+            if op.get("kind") != "check" or op.get("status") != "approved" or label not in LABELS:
+                continue
+            once = (str(chk.get("memory_id")), token({"project": chk.get("project"), "key": chk.get("key"),
+                                                      "id": chk.get("fact_id")}), str(op.get("content")))
+            if once in seen:
+                continue
+            seen.add(once)
+            prompt = label_prompt(fact_line(chk.get("project"), chk.get("key"), chk.get("value")), op.get("content") or "")
+            rows.append({"messages": [{"role": "user", "content": prompt}, {"role": "assistant", "content": label}]})
+            counts[label] += 1
+    return rows, dict(counts)

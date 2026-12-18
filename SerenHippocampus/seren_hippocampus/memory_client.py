@@ -56,6 +56,17 @@ class MemoryClient:
         got = self._req("GET", "/short/aging", params={"within_seconds": float(within_seconds)})
         return got if isinstance(got, dict) else {"entries": []}
 
+    def held(self) -> list[dict[str, Any]]:
+        """The short-terms held back from aging out for a fact to be looked at
+        (a reviewed check said: different, and the memory is the newer)."""
+        return list(self._req("GET", "/short/held").get("entries") or [])
+
+    def release_hold(self, entry_id: str) -> dict[str, Any]:
+        return self._req("DELETE", f"/short/{entry_id}/hold")
+
+    def draft(self, draft_id: str) -> dict[str, Any]:
+        return self._req("GET", f"/drafts/{draft_id}")
+
     def open_briefs(self, limit: int = 50) -> list[dict[str, Any]]:
         got = self._req("GET", "/brief", params={"limit": limit})
         rows = got.get("entries") if isinstance(got, dict) else got
@@ -71,6 +82,10 @@ class MemoryClient:
         got = self._req("POST", "/search", json={
             "query": query[:2000], "n_results": max(1, min(int(n), 50)),
             "include_short": False, "include_near": False, "include_long": True,
+            # the hippocampus looking for the nearest cores is not the inhabitant
+            # recalling anything: it stays out of the recall ledger (17 Dec 2026;
+            # a Memory from before the field ignores it)
+            "count": False,
         })
         return [h for h in (got.get("hits") or []) if h.get("tier") == "long"]
 
@@ -82,6 +97,7 @@ class MemoryClient:
             "query": query[:2000], "n_results": max(1, min(int(n), 50)),
             "include_short": False, "include_near": False, "include_long": True,
             "include_satellites": True,
+            "count": False,
         })
         return [h for h in (got.get("hits") or []) if h.get("tier") == "long"]
 
