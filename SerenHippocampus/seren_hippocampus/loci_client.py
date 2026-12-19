@@ -50,6 +50,11 @@ class LociClient:
         _, got = self._req("POST", "/search", json={"query": query[:2000], "n_results": max(1, min(int(n), 20))})
         return list((got.get("hits") or []) if isinstance(got, dict) else [])
 
+    def fact(self, project: str, key: str) -> Optional[dict[str, Any]]:
+        """The live fact at an address, or None when there is none."""
+        status, got = self._req("GET", "/fact", ok=(404,), params={"project": project, "key": key})
+        return None if status == 404 or not isinstance(got, dict) else got
+
     def raise_recheck(self, project: str, key: str, ref: str, note: Optional[str] = None,
                       at: Optional[float] = None, by: str = "memory", what: str = "newer") -> Optional[dict[str, Any]]:
         """Say a memory newer than the fact disagrees with it. {raised,

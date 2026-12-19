@@ -39,12 +39,25 @@ tonight's draft gets no verdict tonight: letting it go while asking whether it
 is the newer word would answer the question by losing it. It is decided at
 the next sleep, with the answer in.
 
+THE CORES AS WELL (18 Dec 2026). A core is not about to be let go, so nothing
+about it is urgent; but a core is what a recall leads with, and one that
+disagrees with a fact is wrong in front of everybody, whichever of the two is
+the newer. So the cores are set against the facts too, with a tighter net and
+a small share of each night's questions. A core is reworded as it grows, so
+its questions are marked by the words asked about (part): the same fact set
+against a sentence the core did not have last month is a new question. A
+"different" holds nothing. Memory marks the core as at odds with the fact; the
+tend raises a recheck on the fact where the core is the newer, and drops the
+mark once the fact has a new value or the core no longer says the sentence.
+A mark that still stands is for whoever lives there to settle.
+
 THE LESSONS. Every answered check is an example for the small model: the
 prompt below with the fact and the sentence, and the label the reviewer gave.
 They ride in the same training set as the drafting lessons.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from collections import Counter
@@ -104,10 +117,33 @@ def read_label(answer: Any) -> Optional[str]:
     return min(found)[1] if found else None
 
 
-def token(hit: dict[str, Any]) -> str:
-    """How Memory marks a memory as set against this value of this fact."""
+def token(hit: dict[str, Any], part: Optional[str] = None) -> str:
+    """How Memory marks a memory as set against this value of this fact; with
+    `part`, against these words of the memory and no others."""
     at = f"loci:{hit.get('project') or '*'}/{hit.get('key')}"
-    return f"{at}#{hit['id']}" if hit.get("id") else at
+    return (f"{at}#{hit['id']}" if hit.get("id") else at) + (f"~{part}" if part else "")
+
+
+def part(sentence: Any) -> str:
+    """A short mark for the words a core was asked about. The same sentence
+    gives the same mark however it is spaced or cased; any other sentence is
+    another question."""
+    return hashlib.sha1(" ".join(str(sentence or "").split()).lower().encode("utf-8")).hexdigest()[:10]
+
+
+def worded_at(core: dict[str, Any]) -> Optional[float]:
+    """When a core's words were written: its last rewording, else its making.
+    Not when it was last supported: an episode hung under a core says the core
+    still has company, and not that anybody read its sentences again."""
+    meta = core.get("metadata") or {}
+    for key in ("restated_at", "created_at", "ts"):
+        try:
+            at = float(meta.get(key) or 0)
+        except (TypeError, ValueError):
+            at = 0.0
+        if at:
+            return at
+    return None
 
 
 def asked_already(short: dict[str, Any]) -> set[str]:

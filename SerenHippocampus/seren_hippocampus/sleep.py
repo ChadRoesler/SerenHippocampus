@@ -2410,10 +2410,10 @@ class Hippocampus:
         if self._loci is None or not cfg.enabled:
             return [], set()
         try:
-            takes = "check_ops" in (self._mem.health().get("features") or [])
+            features = set(self._mem.health().get("features") or [])
         except Exception:  # noqa: BLE001 - unknown means no
-            takes = False
-        if not takes:
+            features = set()
+        if "check_ops" not in features:
             report["checks"] = {"asked": 0, "why_none": "memory does not take check operations (an older build)"}
             return [], set()
         found: list[tuple[float, dict[str, Any], str, dict[str, Any]]] = []
@@ -2442,27 +2442,92 @@ class Hippocampus:
             return [], set()
         found.sort(key=lambda p: (p[1]["id"] not in first, p[0]))
         waiting = {p[1]["id"] for p in found}
-        ops: list[dict[str, Any]] = []
         guessing = cfg.guess and self.model_configured
-        for dist, s, sentence, hit in found[: max(0, int(cfg.max_pairs))]:
-            meta = s.get("metadata") or {}
-            said_at = float(meta.get("ts") or 0) or None
-            stands = cx.stands_since(hit)
-            newer = None if not (said_at and stands) else ("memory" if said_at > stands else "fact")
-            guess = self._guess_label(sentence, hit) if guessing else None
-            ops.append({"kind": "check", "content": sentence, "topic": meta.get("topic"),
-                        "rationale": f"sits {dist:.2f} from {hit.get('project')}/{hit.get('key')}"
-                                     + (f"; the small model's guess: {guess}" if guess else ""),
-                        "check": {"memory_id": s["id"], "store": "loci", "project": hit.get("project"),
-                                  "key": hit.get("key"), "fact_id": hit.get("id"), "value": hit.get("value"),
-                                  "why": hit.get("why"), "memory_at": said_at, "stands_since": stands,
-                                  "newer": newer, "distance": round(dist, 4), "guess": guess}})
+        ops = [self._ask(s, sentence, hit, dist, float((s.get("metadata") or {}).get("ts") or 0) or None, guessing)
+               for dist, s, sentence, hit in found[: max(0, int(cfg.max_pairs))]]
         report["checks"] = {"memories": memories, "searches": searches, "near": len(found), "asked": len(ops),
                             "guessed": sum(1 for op in ops if op["check"]["guess"])}
         if ops:
             self._log(f"set {memories} memories against the facts: {len(found)} pair(s) near and not asked before, "
                       f"asking about {len(ops)}")
-        return ops, waiting
+        return ops + self._check_cores_against_facts(features, report, guessing), waiting
+
+    def _ask(self, row: dict[str, Any], sentence: str, hit: dict[str, Any], dist: float, said_at: Optional[float],
+             guessing: bool, part: Optional[str] = None) -> dict[str, Any]:
+        """One question for the night's draft: a sentence of a memory, the
+        fact it sits near, and which of the two is the newer word. `part` marks
+        the words asked about, for a memory that is reworded as it grows."""
+        stands = cx.stands_since(hit)
+        newer = None if not (said_at and stands) else ("memory" if said_at > stands else "fact")
+        guess = self._guess_label(sentence, hit) if guessing else None
+        chk = {"memory_id": row["id"], "store": "loci", "project": hit.get("project"),
+               "key": hit.get("key"), "fact_id": hit.get("id"), "value": hit.get("value"),
+               "why": hit.get("why"), "memory_at": said_at, "stands_since": stands,
+               "newer": newer, "distance": round(dist, 4), "guess": guess}
+        if part:
+            chk["part"] = part
+        return {"kind": "check", "content": sentence, "topic": (row.get("metadata") or {}).get("topic"),
+                "rationale": ("a core's sentence " if part else "")
+                             + f"sits {dist:.2f} from {hit.get('project')}/{hit.get('key')}"
+                             + (f"; the small model's guess: {guess}" if guess else ""),
+                "check": chk}
+
+    def _check_cores_against_facts(self, features: set[str], report: dict[str, Any],
+                                   guessing: bool) -> list[dict[str, Any]]:
+        """The cores' share of tonight's questions (18 Dec 2026): every live
+        core set against the fact store a sentence at a time, the nearest
+        check.max_core_pairs of what sits within check.core_max_distance asked
+        about. One sentence for each fact a night, the nearest; a pair is
+        marked by the words asked about, so a core that is reworded is asked
+        about its new sentence and not again about the old ones.
+
+        Nothing here waits on anything: a core does not age out, so a question
+        that does not fit tonight is asked at a later sleep. Nothing, with the
+        cores turned off or on a Memory that does not take a check about a
+        core (said in the report); and a fact store that stops answering
+        part-way costs the cores their questions and nobody else theirs."""
+        cfg = self._cfg.check
+        if not cfg.cores or int(cfg.max_core_pairs) <= 0:
+            return []
+        if "core_checks" not in features:
+            report["checks"]["cores"] = {"asked": 0,
+                                         "why_none": "memory does not take a check about a core (an older build)"}
+            return []
+        found: list[tuple[float, dict[str, Any], str, dict[str, Any]]] = []
+        cores = searches = 0
+        try:
+            for c in self._mem.long_entries(include_satellites=False):
+                meta = c.get("metadata") or {}
+                if meta.get("kind", "core") != "core" or meta.get("superseded_by"):
+                    continue
+                done = cx.asked_already(c)
+                best: dict[str, tuple[float, str, dict[str, Any]]] = {}
+                cores += 1
+                for sentence in cx.sentences(c.get("content"), cfg.min_sentence_chars, cfg.max_sentences):
+                    searches += 1
+                    words = cx.part(sentence)
+                    for hit in self._loci.search(sentence, n=3):
+                        dist = hit.get("raw_distance")
+                        if dist is None or float(dist) > cfg.core_max_distance or not hit.get("live", True):
+                            continue
+                        fact = cx.token(hit)
+                        if cx.token(hit, words) not in done and (fact not in best or float(dist) < best[fact][0]):
+                            best[fact] = (float(dist), sentence, hit)
+                found += [(dist, c, sentence, hit) for dist, sentence, hit in best.values()]
+        except (LociError, MemoryError) as e:
+            self._log(f"the cores were not set against the facts tonight: {e}")
+            report["checks"]["cores"] = {"asked": 0, "why_none": str(e)}
+            return []
+        found.sort(key=lambda p: p[0])
+        ops = [self._ask(c, sentence, hit, dist, cx.worded_at(c), guessing, part=cx.part(sentence))
+               for dist, c, sentence, hit in found[: int(cfg.max_core_pairs)]]
+        if cores:
+            report["checks"]["cores"] = {"cores": cores, "searches": searches, "near": len(found), "asked": len(ops),
+                                         "guessed": sum(1 for op in ops if op["check"]["guess"])}
+        if ops:
+            self._log(f"set {cores} cores against the facts: {len(found)} pair(s) near and not asked before, "
+                      f"asking about {len(ops)}")
+        return ops
 
     def _guess_label(self, sentence: str, hit: dict[str, Any]) -> Optional[str]:
         """The small model's guess at one answer, or None when it gives none.
@@ -2542,6 +2607,75 @@ class Hippocampus:
             report["holds"] = {"raised": raised, "released": released}
             self._log(f"held memories: {len(raised)} recheck(s) raised on facts, {len(released)} let go")
 
+    def _tend_odds(self, report: dict[str, Any]) -> None:
+        """Every core Memory has marked as at odds with a fact, looked after
+        from Memory's own list (18 Dec 2026). A mark is dropped when it no
+        longer says anything: the fact has a new value or none (the mark was
+        against words that are not the fact any more, and a new value is asked
+        about on its own), or the core no longer says the sentence. Where the
+        core was the newer word, a recheck is raised on the fact, once.
+
+        A mark that still stands is left where it is. A fact said to still
+        hold does not clear it: then it is the core that is behind, and a core
+        is only ever changed by a memory that rewords or replaces it. That, or
+        dropping the mark by hand, is for whoever lives there. No model is
+        needed."""
+        if self._loci is None:
+            return
+        try:
+            rows = self._mem.at_odds()
+        except MemoryError:
+            return                                     # a Memory from before a check could ask about a core
+        flags = dict(self.state.get("odds_flags") or {})
+        raised: list[str] = []
+        dropped: list[str] = []
+        still: set[str] = set()
+        down = False
+        for row in rows:
+            words = " ".join(str(row.get("content") or "").split())
+            for mark in row.get("at_odds") or []:
+                where = str(mark.get("with") or "")
+                if not where.startswith("loci:"):
+                    continue
+                project, _, key = where[len("loci:"):].partition("/")
+                name = f"{row['id']}|{where}|{mark.get('part') or ''}"
+                said = " ".join(str(mark.get("said") or "").split())
+                try:
+                    fact = self._loci.fact(project, key)
+                    if (fact is None or (mark.get("fact_id") and str(fact.get("id")) != str(mark["fact_id"]))
+                            or (said and said not in words)):
+                        try:
+                            self._mem.settle_odds(row["id"], fact=where, part=mark.get("part"))
+                        except MemoryError:
+                            pass                       # dropped some other way since the list was read
+                        flags.pop(name, None)
+                        dropped.append(name)
+                        self._emit("odds_dropped", memory_id=row["id"], fact=where)
+                        continue
+                    still.add(name)
+                    if name not in flags and mark.get("newer") == "memory":
+                        got = self._loci.raise_recheck(project, key, ref=row["id"], note=mark.get("said"),
+                                                       at=mark.get("memory_at")) or {}
+                        if got.get("raised") or got.get("why") == "already raised":
+                            flags[name] = "raised"
+                            raised.append(name)
+                            self._emit("recheck_raised", memory_id=row["id"], fact=where)
+                        else:
+                            flags[name] = "the fact is the newer"      # written or confirmed since: nothing to raise
+                except LociError as e:
+                    self._log(f"could not ask the fact store about what a core is at odds with: {e}")
+                    down = True
+                    break
+            if down:
+                break
+        if not down:
+            for name in [n for n in flags if n not in still]:
+                flags.pop(name)                        # the mark is gone: dropped here, or by hand
+        self.state["odds_flags"] = flags
+        if raised or dropped:
+            report["odds"] = {"raised": raised, "dropped": dropped}
+            self._log(f"cores at odds with a fact: {len(raised)} recheck(s) raised on facts, {len(dropped)} mark(s) dropped")
+
     # ── tend ──────────────────────────────────────────────────────────────
     def _tend(self, redraft: bool = True) -> dict[str, Any]:
         start = time.time()
@@ -2617,6 +2751,7 @@ class Hippocampus:
                            attempt=attempt, operations=len(new_ops),
                            terminal=attempt >= self._cfg.sleep.max_attempts)
             self._tend_holds(report)
+            self._tend_odds(report)
         except (MemoryError, Exception) as e:  # noqa: BLE001
             report["error"] = f"{type(e).__name__}: {e}"
             self._log(f"tend error: {report['error']}")
@@ -2706,10 +2841,15 @@ class Hippocampus:
                  made: Optional[list[dict[str, Any]]] = None,
                  draft_ops: Optional[list[dict[str, Any]]] = None,
                  aging: bool = False) -> list[dict[str, Any]]:
-        if not self.model_configured:
-            self._log("denied operations need a model to redraft; none configured")
-            return []
         shorts = {s["id"]: s for s in self._mem.shorts(limit=self._cfg.sleep.max_entries_per_run)}
+        if not self.model_configured:
+            # One redraft needs no model: a verbatim the reviewer sent under a core
+            # (_rehome_verbatim). Its words are kept as they are, so nobody writes anything.
+            homed = [h for h in (self._rehome_verbatim(op, shorts) for op in denied if op.get("kind") == "verbatim")
+                     if h is not None]
+            if len(homed) < len(denied):
+                self._log("denied operations need a model to redraft; none configured")
+            return homed
         # The other operations of the draft, as a critique refers to them: 'attach
         # with target_op 7', 'the core op 8 just landed'. Approved ones are
         # cores now; denied ones are being redrafted beside this one.
@@ -2725,6 +2865,10 @@ class Hippocampus:
             src = [shorts[i] for i in (op.get("source_short_ids") or []) if i in shorts]
             if op.get("kind") == "verbatim":
                 if any((x.get("metadata") or {}).get("verbatim") for x in src):
+                    homed = self._rehome_verbatim(op, shorts)
+                    if homed is not None:
+                        out.append(homed)              # the reviewer said where it goes: there, word for word
+                        continue
                     # The reviewer marked it word for word, and then denied the
                     # operation. Its words are not the worker's to change, and
                     # the same words again would be denied again: it leaves
@@ -2876,6 +3020,55 @@ class Hippocampus:
             if new:
                 out.append(new)
         return self._submittable(self._link_redrafts(out))
+
+    _FULL_ID = re.compile(r"\b[0-9a-f]{32}\b")
+
+    def _rehome_verbatim(self, op: dict[str, Any], shorts: dict[str, dict[str, Any]]) -> Optional[dict[str, Any]]:
+        """A verbatim the reviewer marked and then denied WITH SOMEWHERE TO GO:
+        the redraft is an attach to the core the critique names, with no text
+        of its own, so Memory keeps the memory itself under that core - its
+        words and its date, exactly. None when the critique does not send it
+        anywhere, and then it leaves the chain as it always did.
+
+        WHY (18 Dec 2026). A mark says "word for word"; the hippocampus read it
+        as "a core of its own". A part of a story that already has a core is
+        word for word AND belongs under that core, and the reviewer said so
+        every night: on one house seven marked memories were proposed as
+        cores, denied with "attach it to <core>, words kept", dropped from
+        the redraft, and proposed again the next night. The
+        words were never the worker's to change, and here they are not changed:
+        nobody writes anything, so this needs no model.
+
+        The critique sends it somewhere when it says to attach and names a live
+        core by its whole id. The core named after the word "attach" is the
+        home; when the critique says "also", the other live cores it names are
+        homes too. An id that is not a live core (a satellite's, a replaced
+        core's, a typo) is passed over, and with none left the answer is None."""
+        src = [shorts[i] for i in (op.get("source_short_ids") or []) if i in shorts]
+        low = str(op.get("critique") or "").lower()
+        if not src or not all((x.get("metadata") or {}).get("verbatim") for x in src) or "attach" not in low:
+            return None
+        named: list[tuple[str, int]] = []
+        for m in self._FULL_ID.finditer(low):
+            cid = m.group(0)
+            if any(cid == n for n, _ in named):
+                continue
+            core = self._mem.core(cid)
+            meta = (core or {}).get("metadata") or {}
+            if core and meta.get("kind", "core") == "core" and not meta.get("superseded_by"):
+                named.append((cid, m.start()))
+        if not named:
+            return None
+        said_attach = low.find("attach")
+        target = next((cid for cid, at in named if at > said_attach), named[0][0])
+        also = [cid for cid, _ in named if cid != target] if "also" in low else []
+        self._log(f"operation {op.get('index')}: a verbatim the reviewer denied and sent to core {target[:8]}; "
+                  "redrafted as an attach with its words kept")
+        return {"kind": "attach", "content": "", "topic": op.get("topic"), "target_core_id": target,
+                "also_target_core_ids": also, "restated_content": None,
+                "source_short_ids": [s["id"] for s in src], "evidence_count": len(src),
+                "redraft_of": op.get("index"),
+                "rationale": "kept word for word under the core the reviewer named"}
 
     def _link_redrafts(self, out: list[dict[str, Any]]) -> list[dict[str, Any]]:
         """An operation that asked to sit on the core ANOTHER redraft in this

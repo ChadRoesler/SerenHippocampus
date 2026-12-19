@@ -104,6 +104,9 @@ class Facts:
                 return httpx.Response(200, json={"ok": True, "raised": False, "stands_since": stands, "why": "already raised"})
             mine.append({"by": body["by"], "ref": body["ref"], "what": body.get("what"), "note": body.get("note"), "at": body.get("at")})
             return httpx.Response(200, json={"ok": True, "raised": True, "stands_since": stands, "why": None})
+        if path == "/fact":
+            f = self.facts.get((request.url.params.get("project"), request.url.params.get("key")))
+            return httpx.Response(200, json=f) if f else httpx.Response(404, json={"detail": "no live fact"})
         if path == "/fact/citations":
             at = (request.url.params.get("project"), request.url.params.get("key"))
             if at not in self.facts:
@@ -142,6 +145,24 @@ def hippo(bridge, hcfg, facts):
         c.close()
 
 
+# Asking a question needs a Memory that takes the check operation. The tests
+# install whatever seren-memory is released, which may predate it: there the
+# tests that ask are skipped, the way every test in this suite that leans on a
+# newer Memory is, and the ones named here, which hold on any Memory, still run.
+ON_ANY_MEMORY = {"test_no_fact_store_no_questions", "test_a_memory_from_before_the_operation_is_not_asked",
+                 "test_the_checks_can_be_turned_off", "test_the_hippocampus_own_searches_do_not_count_as_recalls",
+                 "test_the_settings_load_and_are_known", "test_the_helpers"}
+
+
+@pytest.fixture(autouse=True)
+def a_memory_that_takes_checks(request):
+    if request.node.name.split("[")[0] in ON_ANY_MEMORY:
+        return
+    memory = request.getfixturevalue("memory")
+    if "check_ops" not in (memory.get("/health").json().get("features") or []):
+        pytest.skip("the installed seren-memory predates check operations")
+
+
 def _old(memory, content, days=9.0, topic="house"):
     return short(memory, content, topic=topic, ts=time.time() - days * DAY)
 
@@ -169,7 +190,8 @@ def test_a_sleep_asks_about_a_sentence_that_sits_near_a_fact(memory, hippo, fact
     m = short(memory, f"{RED} {GATE}", topic="house")
     rep = hippo().sleep()
     assert rep["error"] is None and rep["operations"] == 1 and rep["quiet"] is False
-    assert rep["checks"] == {"memories": 1, "searches": 2, "near": 1, "asked": 1, "guessed": 0}
+    # the cores' own line is theirs (test_core_fact_checks), and on a Memory from before it says why there is none
+    assert {k: v for k, v in rep["checks"].items() if k != "cores"} == {"memories": 1, "searches": 2, "near": 1, "asked": 1, "guessed": 0}
     (op,) = _ops(memory, rep["draft_id"])
     assert op["kind"] == "check" and op["content"] == RED, "the sentence that sits near, not the whole memory"
     chk = op["check"]

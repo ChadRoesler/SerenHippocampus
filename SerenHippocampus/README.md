@@ -29,6 +29,14 @@ Memory, not the other way round. A `notify.events` list that still names
 | `supersede` | yellow arrives; blue becomes a demoted satellite of yellow's story, still recallable through history |
 | `verbatim` | "this deserves its own thing and must not be muddled" - one episode, kept word for word |
 
+A memory the reviewer marked word for word is proposed as a `verbatim` core,
+and its words are never the worker's to change. When it is a part of a story
+that already has a core, the reviewer denies it and says where it goes
+("attach it to core <the whole id>", and "also" for another), and it comes
+back as an `attach` to that core with no text of its own: Memory keeps the
+memory itself there, word for word. That needs no model. Denied with nowhere
+to go, it leaves the chain and stays in short-term, still marked.
+
 Long-term is **a core and its surroundings**. Recall returns cores.
 Satellites are the supporting episodes with their dates; a superseded core
 keeps `superseded_by` pointing forward.
@@ -286,6 +294,9 @@ loci:
 check:
   max_distance: 1.0               # how near a sentence must sit to a fact to be asked about
   max_pairs: 20                   # the most questions one sleep asks, nearest first
+  cores: true                     # the cores as well, with a tighter net and a small share of their own
+  core_max_distance: 0.8
+  max_core_pairs: 5
 ```
 
 - **Every short-term, every night, a sentence at a time.** A long memory
@@ -316,13 +327,32 @@ check:
   other. A fact confirmed since, or gone, has nothing waiting on it. Which of
   the two is right is never decided here: that belongs to whoever lives in the
   fact store.
+- **The cores as well.** A core is not about to be let go, so nothing about it
+  is urgent; but a core is what a recall leads with, and one that disagrees
+  with a fact is wrong in front of everybody, whichever of the two is the
+  newer. So every sleep sets the cores against the facts too, with a tighter
+  net (`core_max_distance`) and a small share of the night's questions
+  (`max_core_pairs`, on top of `max_pairs`, asked after the short-terms). On
+  one house 350 cores made 785 pairs at the short-term distance and 65 at 0.8.
+  A core is reworded as it grows, so its questions are marked by the words
+  asked about: a new sentence is a new question, an old one is not asked
+  twice. `different` holds nothing. Memory marks the core as at odds with the
+  fact (`GET /long/at-odds`, and it rides in a recall of that core); the tend
+  raises a recheck on the fact where the core is the newer, and drops the mark
+  once the fact has a new value or the core no longer says the sentence. A
+  fact said to still hold leaves the mark: then it is the core that is behind,
+  and that is for whoever lives there to settle. Satellites are not asked
+  about: an episode is what happened, and its core is the claim.
 - **The lessons.** Every answered check is an example for the small model, the
   question as it is asked and the label the reviewer gave, in the same
   `/training-set.jsonl` the Lyceum already imports.
 
 It needs a Memory that takes the operation (the release after 5.18.0) and a
 Loci with a vector finder and claim dates (5.15 or later); with either missing the sleep
-goes on without questions and its report says why (`checks.why_none`). The
+goes on without questions and its report says why (`checks.why_none`). Asking
+about a core needs a Memory that takes that too (the release after 5.19.0);
+on an older one the short-terms are asked about as before and the report says
+so (`checks.cores.why_none`). The
 hippocampus's own searches of Memory no longer count in Memory's recall
 ledger: looking for the nearest cores while drafting is not recalling.
 
@@ -545,8 +575,10 @@ python -m pytest tests -q
 
 The tests run the **real SerenMemory app in-process** behind the
 hippocampus's HTTP client, so what they exercise is the contract between the
-two services. Only the small model is faked. `tests/test_fact_checks.py` sets
-memories against a stand-in fact store; `tests/test_fact_checks_real_loci.py`
+two services. Only the small model is faked. `tests/test_verbatim_rehome.py`
+pins a marked verbatim that is denied and sent under a core. `tests/test_fact_checks.py` sets
+memories against a stand-in fact store and `tests/test_core_fact_checks.py` sets the cores against it;
+`tests/test_fact_checks_real_loci.py`
 runs the same road with the real SerenLoci app as well, and is skipped where
 seren-loci is not installed.
 

@@ -64,6 +64,16 @@ class MemoryClient:
     def release_hold(self, entry_id: str) -> dict[str, Any]:
         return self._req("DELETE", f"/short/{entry_id}/hold")
 
+    def at_odds(self) -> list[dict[str, Any]]:
+        """The live cores a reviewed check found saying something different
+        from a fact, each with its marks as `at_odds`."""
+        return list(self._req("GET", "/long/at-odds").get("entries") or [])
+
+    def settle_odds(self, core_id: str, fact: Optional[str] = None, part: Optional[str] = None) -> dict[str, Any]:
+        """Drop a core's at-odds mark: the mark, never the memory."""
+        return self._req("DELETE", f"/long/{core_id}/at-odds",
+                         params={k: v for k, v in (("fact", fact), ("part", part)) if v})
+
     def draft(self, draft_id: str) -> dict[str, Any]:
         return self._req("GET", f"/drafts/{draft_id}")
 

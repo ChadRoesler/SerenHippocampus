@@ -112,6 +112,16 @@ class CheckConfig(BaseModel):
     # Ask the small model for a guess at each answer, where there is a model.
     # The guess rides beside the question and is never the answer.
     guess: bool = True
+    # THE CORES AS WELL (18 Dec 2026). A core is set against the facts the same
+    # way, a sentence at a time, and asked about in the same draft. Nothing about
+    # a core is urgent, since it does not age out, so its net is tighter and its
+    # share of a night small: on one house 350 cores made 785 pairs at the
+    # short-term distance and 65 at 0.8, and the short-term net had been answered
+    # "neither" eighteen times in twenty. Asked after the short-terms, nearest
+    # first, on top of max_pairs. Needs a Memory that takes a check about a core.
+    cores: bool = True
+    core_max_distance: float = 0.8
+    max_core_pairs: int = 5
 
 
 class ModelLifecycleConfig(BaseModel):
