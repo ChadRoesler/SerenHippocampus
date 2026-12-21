@@ -54,6 +54,19 @@ A mark that still stands is for whoever lives there to settle.
 THE LESSONS. Every answered check is an example for the small model: the
 prompt below with the fact and the sentence, and the label the reviewer gave.
 They ride in the same training set as the drafting lessons.
+
+AND THE WHY (20 Dec 2026). A label teaches what was answered and not why, and
+the why is the hard part: nearness hands the model same-topic neighbours, and
+telling one of those from a real disagreement is the whole job. So a reviewer
+can say what the label rests on (Memory keeps it as check.basis), and an
+answer with a basis is TWO lessons: the label, asked exactly as the sleep asks
+it, and the basis, asked of the same fact and sentence as its own question
+(why_prompt). Two rows and not one "basis, then label" answer, because the
+sleep reads the label from the first word of an eight-token answer
+(read_label), and a model taught to talk first would answer nothing in eight
+tokens and could name a label in passing. Taught as its own task, the why
+shapes what the model attends to and the label stays one word: the split
+"distilling step by step" (Hsieh et al., 2023) found best for small models.
 """
 from __future__ import annotations
 
@@ -108,6 +121,16 @@ def fact_line(project: Any, key: Any, value: Any) -> str:
 
 def label_prompt(fact: str, sentence: str) -> str:
     return f"{RULES}{SHOTS}\nFACT: {fact}\nSENTENCE: {' '.join(str(sentence or '').split())}\nAnswer:"
+
+
+WHY_RULES = """Compare one SENTENCE with one FACT. In a line, say what decides whether the sentence says the same as the fact, something different, or neither: the words that agree, the value that differs, or why the two are not about the same claim.
+"""
+
+
+def why_prompt(fact: str, sentence: str) -> str:
+    """The question a basis answers: the same fact and sentence as the
+    label's, asked for the why and not the word."""
+    return f"{WHY_RULES}\nFACT: {fact}\nSENTENCE: {' '.join(str(sentence or '').split())}\nWhy:"
 
 
 def read_label(answer: Any) -> Optional[str]:
@@ -167,7 +190,9 @@ def stands_since(hit: dict[str, Any]) -> Optional[float]:
 
 def label_lessons(drafts: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], dict[str, int]]:
     """Every answered check as an example: the prompt the small model is given,
-    and the label the reviewer gave. (rows, how many of each label.)"""
+    and the label the reviewer gave; and where the reviewer said what the label
+    rests on, that as a second example (why_prompt). (rows, how many of each
+    label, and under "basis" how many came with a why.)"""
     rows: list[dict[str, Any]] = []
     counts: Counter = Counter()
     seen: set[tuple[str, str, str]] = set()
@@ -182,7 +207,13 @@ def label_lessons(drafts: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], d
             if once in seen:
                 continue
             seen.add(once)
-            prompt = label_prompt(fact_line(chk.get("project"), chk.get("key"), chk.get("value")), op.get("content") or "")
+            fact = fact_line(chk.get("project"), chk.get("key"), chk.get("value"))
+            prompt = label_prompt(fact, op.get("content") or "")
             rows.append({"messages": [{"role": "user", "content": prompt}, {"role": "assistant", "content": label}]})
             counts[label] += 1
+            basis = " ".join(str(chk.get("basis") or "").split())
+            if basis:
+                rows.append({"messages": [{"role": "user", "content": why_prompt(fact, op.get("content") or "")},
+                                          {"role": "assistant", "content": basis}]})
+                counts["basis"] += 1
     return rows, dict(counts)

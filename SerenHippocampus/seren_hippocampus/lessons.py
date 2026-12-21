@@ -186,7 +186,7 @@ def consolidator_set(h: Any, mem: Any, recover: bool = False, redrafts: bool = F
     except Exception:  # noqa: BLE001 - a Memory that cannot list them has no such lessons
         lrows, labels = [], {}
     rows += lrows
-    kinds.update({f"label {k}": v for k, v in labels.items()})
+    kinds.update({("why behind a label" if k == "basis" else f"label {k}"): v for k, v in labels.items()})
     lens = sorted(len(r["messages"][0]["content"]) + len(r["messages"][1]["content"]) for r in rows)
     report = {"examples": len(rows), "calls_read": len(calls), "skipped": dict(why_skip),
               "operations_by_kind": dict(kinds), "dated_fragments": len(born),

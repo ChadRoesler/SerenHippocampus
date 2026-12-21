@@ -407,6 +407,28 @@ def test_an_answered_check_is_a_lesson(memory, hippo, facts):
     assert report["examples"] >= 2
 
 
+def test_an_answer_with_a_basis_is_two_lessons_and_the_label_stays_one_word(memory, hippo):
+    if "check_basis" not in (memory.get("/health").json().get("features") or []):
+        pytest.skip("this Memory keeps no basis on an answer (Memory with check_basis, 20 Dec 2026)")
+    short(memory, RED)
+    h = hippo()
+    first = h.sleep()
+    (op,) = _ops(memory, first["draft_id"])
+    why = "red since Tuesday, where the fact says green"
+    review(memory, first["draft_id"], [{"op": op["index"], "label": "different", "basis": why}])
+    rows, counts = cx.label_lessons(h._mem.drafts(limit=1000))
+    assert counts == {"different": 1, "basis": 1} and len(rows) == 2
+    label, because = rows
+    assert label["messages"][1] == {"role": "assistant", "content": "different"}, "the answer the sleep reads, as it was"
+    assert label["messages"][0]["content"].endswith("\nAnswer:")
+    assert because["messages"][1] == {"role": "assistant", "content": why}
+    asked = because["messages"][0]["content"]
+    assert asked.startswith(cx.WHY_RULES) and asked.endswith(f"FACT: house/door: The door is green.\nSENTENCE: {RED}\nWhy:")
+    assert cx.SHOTS not in asked, "the worked examples answer with a word, not a why"
+    _, report = consolidator_set(h, h._mem)
+    assert report["operations_by_kind"]["why behind a label"] == 1 and "1 why behind a label" in report["say"]
+
+
 def test_a_question_still_waiting_is_not_a_lesson(memory, hippo):
     short(memory, RED)
     h = hippo()
