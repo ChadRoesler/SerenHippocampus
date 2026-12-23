@@ -146,6 +146,14 @@ def review(memory: TestClient, draft_id: str, decisions: list[dict]) -> dict:
     return r.json()
 
 
+def noted(memory: TestClient, said: str, basis: str) -> str:
+    """The note a recheck carries: the sentence that differed, and what the
+    answer rested on where the Memory under test keeps it (check_basis)."""
+    from seren_hippocampus.checks import recheck_note
+    keeps = "check_basis" in (memory.get("/health").json().get("features") or [])
+    return recheck_note(said, basis if keeps else None)
+
+
 def cores(memory: TestClient, **params) -> dict[str, dict]:
     return {e["id"]: e for e in memory.get("/long", params=params).json()["entries"]}
 

@@ -37,7 +37,9 @@ from seren_hippocampus.loci_client import LociClient
 from seren_hippocampus.memory_client import MemoryClient
 from seren_hippocampus.sleep import Hippocampus
 
-from conftest import cores, review, short
+from conftest import cores, noted, review, short
+
+WHY = "red on Tuesday, where the fact says green"
 from test_fact_checks import Facts
 
 RED = "The front door was painted red in the spring."
@@ -101,7 +103,7 @@ def _ops(memory, draft_id):
 
 
 def _answer(memory, h, draft_id, label):
-    got = review(memory, draft_id, [{"op": op["index"], "label": label} for op in _ops(memory, draft_id)])
+    got = review(memory, draft_id, [{"op": op["index"], "label": label, "basis": WHY} for op in _ops(memory, draft_id)])
     return got, h.tend()
 
 
@@ -208,7 +210,7 @@ def test_a_core_that_differs_is_marked_and_the_fact_is_asked_to_be_looked_at_onc
     assert got["results"][0]["marked"] is True and got["results"][0]["held"] is False
     assert tend["odds"] == {"raised": [_name(core, RED)], "dropped": []}
     (flag,) = facts.flags[("house", "door")]
-    assert (flag["by"], flag["ref"], flag["what"], flag["note"]) == ("memory", core, "newer", RED)
+    assert (flag["by"], flag["ref"], flag["what"], flag["note"]) == ("memory", core, "newer", noted(memory, RED, WHY))
     assert flag["at"] == pytest.approx(time.time(), abs=60)
     assert h.state["odds_flags"] == {_name(core, RED): "raised"}
     assert memory.get("/short/held").json()["count"] == 0, "nothing is held: a core does not age out"
@@ -269,7 +271,7 @@ def test_a_fact_store_that_is_down_loses_nothing(memory, hippo, facts):
     h = hippo()
     core = _core(memory, h, RED)
     rep = h.sleep()
-    review(memory, rep["draft_id"], [{"op": 0, "label": "different"}])
+    review(memory, rep["draft_id"], [{"op": 0, "label": "different", "basis": WHY}])
     facts.down = True
     tend = h.tend()
     assert "odds" not in tend and tend["error"] is None and _marked(memory)["count"] == 1 and facts.raises == []
@@ -299,7 +301,7 @@ def test_an_answered_check_about_a_core_is_a_lesson(memory, hippo):
     _core(memory, h, RED)
     _answer(memory, h, h.sleep()["draft_id"], "different")
     rows, counts = cx.label_lessons(h._mem.drafts(limit=1000))
-    assert counts == {"different": 1}
+    assert {k: v for k, v in counts.items() if k != "basis"} == {"different": 1}
     assert rows[0]["messages"][0]["content"].endswith(f"FACT: house/door: The door is green.\nSENTENCE: {RED}\nAnswer:")
     assert rows[0]["messages"][1] == {"role": "assistant", "content": "different"}
 

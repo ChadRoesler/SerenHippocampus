@@ -294,6 +294,8 @@ loci:
 check:
   max_distance: 1.0               # how near a sentence must sit to a fact to be asked about
   max_pairs: 20                   # the most questions one sleep asks, nearest first
+  max_aging_pairs: 40             # on top of that: every pair of a memory that ages by the sleep after this one,
+                                  # a whole memory at a time, oldest first; the ceiling for a catch-up night
   cores: true                     # the cores as well, with a tighter net and a small share of their own
   core_max_distance: 0.8
   max_core_pairs: 5

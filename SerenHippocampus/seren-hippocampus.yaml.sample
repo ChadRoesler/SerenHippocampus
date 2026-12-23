@@ -158,6 +158,8 @@ check:
   enabled: true                   # read only when loci.url is set
   max_distance: 1.0               # how near a sentence must sit to a fact to be asked about (lower is nearer)
   max_pairs: 20                   # the most questions one sleep asks, nearest first
+  max_aging_pairs: 40             # on top of that: every pair of a memory that ages by the sleep after this one,
+                                  # a whole memory at a time, oldest first; the ceiling for a catch-up night
   max_sentences: 12               # a memory is asked about its first this many sentences
   min_sentence_chars: 25          # a shorter sentence is not asked about on its own
   guess: true                     # the small model's guess rides beside each question, where there is a model

@@ -31,7 +31,9 @@ from seren_hippocampus.loci_client import LociClient  # noqa: E402
 from seren_hippocampus.memory_client import MemoryClient  # noqa: E402
 from seren_hippocampus.sleep import Hippocampus  # noqa: E402
 
-from conftest import review, short  # noqa: E402
+from conftest import noted, review, short  # noqa: E402
+
+WHY = "red on Tuesday, where the fact says green"
 
 DAY = 86400.0
 RED = "We painted the door red on Tuesday."
@@ -99,12 +101,12 @@ def test_the_whole_road_with_the_real_fact_store(memory, bridge, hcfg, loci):
         assert chk["newer"] == "memory", "nine days old against a claim made thirty days ago"
         assert 0.0 < chk["distance"] <= 1.3 and chk["stands_since"] == pytest.approx(time.time() - 30 * DAY, abs=120)
 
-        assert review(memory, rep["draft_id"], [{"op": 0, "label": "different"}])["results"][0]["held"] is True
+        assert review(memory, rep["draft_id"], [{"op": 0, "label": "different", "basis": WHY}])["results"][0]["held"] is True
         assert h.tend()["holds"] == {"raised": [m], "released": []}
         (waiting,) = loci.get("/recheck").json()["facts"]
         assert (waiting["project"], waiting["key"]) == ("house", "door")
         (why,) = waiting["because"]
-        assert (why["by"], why["ref"], why["what"], why["note"]) == ("memory", m, "newer", RED)
+        assert (why["by"], why["ref"], why["what"], why["note"]) == ("memory", m, "newer", noted(memory, RED, WHY))
         assert loci.post("/search", json={"query": "door"}).json()["hits"][0]["recheck"] == [f"memory:{m} newer"]
         assert "holds" not in h.tend(), "said once; the hold stands while the recheck does"
         assert memory.get("/short/held").json()["count"] == 1
@@ -152,11 +154,11 @@ def test_a_core_at_odds_with_the_real_fact_store(memory, bridge, hcfg, loci):
         assert (op["content"], chk["tier"], chk["memory_id"], chk["fact_id"]) == (said, "long", core, made["id"])
         assert chk["newer"] == "memory", "worded today against a claim made thirty days ago"
 
-        assert review(memory, rep["draft_id"], [{"op": 0, "label": "different"}])["results"][0]["marked"] is True
+        assert review(memory, rep["draft_id"], [{"op": 0, "label": "different", "basis": WHY}])["results"][0]["marked"] is True
         (name,) = h.tend()["odds"]["raised"]
         (waiting,) = loci.get("/recheck").json()["facts"]
         (why,) = waiting["because"]
-        assert (why["by"], why["ref"], why["what"], why["note"]) == ("memory", core, "newer", said)
+        assert (why["by"], why["ref"], why["what"], why["note"]) == ("memory", core, "newer", noted(memory, said, WHY))
 
         assert loci.post("/fact/still-holds", params={"project": "house", "key": "door"}).json()["cleared"] == 1
         assert "odds" not in h.tend() and memory.get("/long/at-odds").json()["count"] == 1, \

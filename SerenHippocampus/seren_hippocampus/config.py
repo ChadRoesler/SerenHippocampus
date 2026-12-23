@@ -105,6 +105,16 @@ class CheckConfig(BaseModel):
     # The most questions one sleep asks, nearest first. Each is a line for the
     # reviewer to read; what is left over is asked at a later sleep.
     max_pairs: int = 20
+    # THE ONES ABOUT TO BE DECIDED (22 Dec 2026). A memory at the end of its
+    # week gets no verdict while a pair of its own is unasked, so its questions
+    # cannot share a small nightly budget with everything else: on one house 25
+    # such memories sat past their week behind 263 pairs at 20 a night. Every
+    # pair of a memory that ages by the sleep after this one is asked tonight,
+    # on top of max_pairs, a whole memory at a time and the oldest first, so the
+    # answer is in when its turn comes. This is the most of those one sleep
+    # asks: the ceiling on a catch-up night, not a budget for an ordinary one.
+    # 0 puts them back inside max_pairs, first in line, as before.
+    max_aging_pairs: int = 40
     # A memory is asked about a sentence at a time, the first this many of them,
     # and a sentence shorter than this is not asked about on its own.
     max_sentences: int = 12

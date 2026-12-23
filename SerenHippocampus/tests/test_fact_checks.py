@@ -40,7 +40,9 @@ from seren_hippocampus.loci_client import LociClient
 from seren_hippocampus.memory_client import MemoryClient
 from seren_hippocampus.sleep import Hippocampus
 
-from conftest import review, short
+from conftest import noted, review, short
+
+WHY = "red on Tuesday, where the fact says green"
 
 DAY = 86400.0
 RED = "We painted the door red on Tuesday."
@@ -173,7 +175,7 @@ def _ops(memory, draft_id):
 
 def _answer(memory, h, draft_id, label):
     """Label every check in a draft, approve the rest, and let the chain land."""
-    decisions = [({"op": op["index"], "label": label} if op["kind"] == "check" else {"op": op["index"], "verdict": "approve"})
+    decisions = [({"op": op["index"], "label": label, "basis": WHY} if op["kind"] == "check" else {"op": op["index"], "verdict": "approve"})
                  for op in _ops(memory, draft_id)]
     got = review(memory, draft_id, decisions)
     h.tend()
@@ -191,7 +193,8 @@ def test_a_sleep_asks_about_a_sentence_that_sits_near_a_fact(memory, hippo, fact
     rep = hippo().sleep()
     assert rep["error"] is None and rep["operations"] == 1 and rep["quiet"] is False
     # the cores' own line is theirs (test_core_fact_checks), and on a Memory from before it says why there is none
-    assert {k: v for k, v in rep["checks"].items() if k != "cores"} == {"memories": 1, "searches": 2, "near": 1, "asked": 1, "guessed": 0}
+    assert {k: v for k, v in rep["checks"].items() if k != "cores"} == {
+        "memories": 1, "searches": 2, "near": 1, "asked": 1, "guessed": 0, "aging_near": 0, "aging_asked": 0, "left": 0}
     (op,) = _ops(memory, rep["draft_id"])
     assert op["kind"] == "check" and op["content"] == RED, "the sentence that sits near, not the whole memory"
     chk = op["check"]
@@ -262,12 +265,68 @@ def test_an_aging_memory_that_is_asked_about_is_decided_after_the_answer(memory,
     assert [op["kind"] for op in ops] == ["age_out"] and ops[0]["source_short_ids"] == [m], "decided, with the answer in"
 
 
-def test_the_aging_are_asked_about_first_and_none_is_let_go_unasked(memory, hippo, facts):
+def test_the_aging_are_asked_about_in_full_on_top_of_the_nights_budget(memory, hippo, facts):
     facts.set("gate", "The gate squeaks when it rains.")
     fresh = short(memory, "The gate squeaks, and it rains a lot.")     # nearer its fact, and a day old
     old_red = _old(memory, RED)
     old_blue = _old(memory, "The door looked almost blue in the evening light.")
     h = hippo(max_pairs=1)
+    first = h.sleep()
+    ops = _ops(memory, first["draft_id"])
+    assert [op["kind"] for op in ops] == ["check"] * 3
+    assert {op["check"]["memory_id"] for op in ops[:2]} == {old_red, old_blue}, "both aging ones, before the budget is touched"
+    assert ops[2]["check"]["memory_id"] == fresh, "and the night's one question still goes to the rest"
+    assert (first["checks"]["near"], first["checks"]["asked"], first["checks"]["left"]) == (3, 3, 0)
+    assert (first["checks"]["aging_near"], first["checks"]["aging_asked"]) == (2, 2)
+    assert first["aging_deferred"] == 2 and first["aging"] == 0, "asked tonight, decided with the answers in"
+    _answer(memory, h, first["draft_id"], "neither")
+    second = h.sleep()
+    assert "aging_deferred" not in second and second["aging"] == 2, "one night, and both are decided"
+    assert sorted(i for op in _ops(memory, second["draft_id"]) for i in op["source_short_ids"]) == sorted([old_red, old_blue])
+
+
+def test_a_memory_that_ages_by_the_sleep_after_this_one_is_asked_about_a_sleep_ahead(memory, hippo, facts):
+    facts.set("gate", "The gate squeaks when it rains.")
+    soon = _old(memory, RED, days=7.0)                     # a day from the end of its week: not tonight's to decide
+    short(memory, "The gate squeaks, and it rains a lot.")
+    h = hippo(max_pairs=0)
+    first = h.sleep()
+    (op,) = _ops(memory, first["draft_id"])
+    assert op["check"]["memory_id"] == soon, "asked now, outside a budget of none"
+    assert (first["checks"]["aging_near"], first["checks"]["aging_asked"], first["checks"]["left"]) == (1, 1, 1)
+    assert first["aging"] == 0 and "aging_deferred" not in first, "nothing was up for a verdict tonight"
+    _answer(memory, h, first["draft_id"], "neither")
+    h._cfg.sleep.interval_seconds = int(2 * DAY)           # the sleep after: now it is at the end of its week
+    second = h.sleep()
+    assert second["aging"] == 1 and "aging_deferred" not in second, "its answer was in: decided on time"
+    assert [(op["kind"], op["source_short_ids"]) for op in _ops(memory, second["draft_id"])] == [("age_out", [soon])]
+
+
+def test_a_night_with_a_backlog_asks_whole_memories_oldest_first_up_to_the_ceiling(memory, hippo, facts):
+    facts.set("gate", "The gate squeaks when it rains.")
+    old = _old(memory, "The door looked almost blue in the evening light. The gate squeaks, and it rains a lot.", days=9)
+    older = _old(memory, f"{RED} {GATE}", days=11)
+    h = hippo(max_pairs=5, max_aging_pairs=3)
+    first = h.sleep()
+    asked = [op["check"]["memory_id"] for op in _ops(memory, first["draft_id"])]
+    assert asked == [older, older, old], "the older one whole, then as far into the next as the ceiling reaches"
+    assert (first["checks"]["near"], first["checks"]["asked"], first["checks"]["left"]) == (4, 3, 1)
+    assert (first["checks"]["aging_near"], first["checks"]["aging_asked"]) == (4, 3)
+    assert first["aging_deferred"] == 2, "the one a pair short waits too: nothing is let go with a question unasked"
+    _answer(memory, h, first["draft_id"], "neither")
+    second = h.sleep()
+    assert second["checks"]["asked"] == 1 and second["aging_deferred"] == 1 and second["aging"] == 1
+    kinds = {tuple(op["source_short_ids"]) or op["check"]["memory_id"]: op["kind"] for op in _ops(memory, second["draft_id"])}
+    assert set(kinds) == {(older,), old} and kinds[old] == "check" and kinds[(older,)] != "check", \
+        "the one answered whole gets its verdict (kept or let go); the other gets its last question"
+
+
+def test_no_ceiling_puts_the_aging_back_inside_the_budget_first_in_line(memory, hippo, facts):
+    facts.set("gate", "The gate squeaks when it rains.")
+    fresh = short(memory, "The gate squeaks, and it rains a lot.")     # nearer its fact, and a day old
+    old_red = _old(memory, RED)
+    old_blue = _old(memory, "The door looked almost blue in the evening light.")
+    h = hippo(max_pairs=1, max_aging_pairs=0)
     first = h.sleep()
     assert first["checks"]["near"] == 3 and first["checks"]["asked"] == 1
     (op,) = _ops(memory, first["draft_id"])
@@ -282,12 +341,12 @@ def test_a_newer_memory_that_differs_is_held_flagged_once_and_let_go_when_the_fa
     m = _old(memory, RED)
     h = hippo()
     first = h.sleep()
-    got = review(memory, first["draft_id"], [{"op": 0, "label": "different"}])
+    got = review(memory, first["draft_id"], [{"op": 0, "label": "different", "basis": WHY}])
     assert got["results"][0]["held"] is True
     tend = h.tend()
     assert tend["holds"] == {"raised": [m], "released": []}
     (flag,) = facts.flags[("house", "door")]
-    assert (flag["by"], flag["ref"], flag["what"], flag["note"]) == ("memory", m, "newer", RED)
+    assert (flag["by"], flag["ref"], flag["what"], flag["note"]) == ("memory", m, "newer", noted(memory, RED, WHY))
     assert flag["at"] == pytest.approx(time.time() - 9 * DAY, abs=60)
     assert h.state["check_flags"] == {m: "loci:house/door"}
 
@@ -307,7 +366,7 @@ def test_a_fact_confirmed_since_has_nothing_waiting_on_it(memory, hippo, facts):
     m = _old(memory, RED)
     h = hippo()
     first = h.sleep()
-    review(memory, first["draft_id"], [{"op": 0, "label": "different"}])
+    review(memory, first["draft_id"], [{"op": 0, "label": "different", "basis": WHY}])
     facts.confirm("door")                                  # before the hippocampus got there
     assert h.tend()["holds"] == {"raised": [], "released": [m]}
     assert facts.flags.get(("house", "door"), []) == [] and memory.get("/short/held").json()["count"] == 0
@@ -317,7 +376,7 @@ def test_a_fact_that_is_gone_has_nothing_waiting_on_it(memory, hippo, facts):
     m = _old(memory, RED)
     h = hippo()
     first = h.sleep()
-    review(memory, first["draft_id"], [{"op": 0, "label": "different"}])
+    review(memory, first["draft_id"], [{"op": 0, "label": "different", "basis": WHY}])
     facts.facts.clear()
     assert h.tend()["holds"] == {"raised": [], "released": [m]}
 
@@ -326,7 +385,7 @@ def test_a_fact_store_that_is_down_loses_nothing(memory, hippo, facts):
     m = _old(memory, RED)
     h = hippo()
     first = h.sleep()
-    review(memory, first["draft_id"], [{"op": 0, "label": "different"}])
+    review(memory, first["draft_id"], [{"op": 0, "label": "different", "basis": WHY}])
     facts.down = True
     assert "holds" not in h.tend() and h.tend()["error"] is None
     assert memory.get("/short/held").json()["count"] == 1 and facts.raises == [], "still held, to be said later"
@@ -393,10 +452,11 @@ def test_an_answered_check_is_a_lesson(memory, hippo, facts):
     h = hippo()
     first = h.sleep()
     ops = _ops(memory, first["draft_id"])
-    review(memory, first["draft_id"], [{"op": op["index"], "label": "different" if op["check"]["key"] == "door" else "same"}
+    review(memory, first["draft_id"], [{"op": op["index"], "label": "different" if op["check"]["key"] == "door" else "same", "basis": WHY}
                                        for op in ops])
     rows, counts = cx.label_lessons(h._mem.drafts(limit=1000))
-    assert counts == {"different": 1, "same": 1} and len(rows) == 2
+    rows = [r for r in rows if r["messages"][0]["content"].endswith("\nAnswer:")]      # the why of each is its own lesson
+    assert {k: v for k, v in counts.items() if k != "basis"} == {"different": 1, "same": 1} and len(rows) == 2
     # every prompt carries the worked examples, which are about a door too: go by the question asked last
     door = next(r for r in rows if r["messages"][0]["content"].rsplit("FACT: ", 1)[1].startswith("house/door"))
     assert door["messages"][1] == {"role": "assistant", "content": "different"}
@@ -443,6 +503,7 @@ def test_the_settings_load_and_are_known(tmp_path):
     cfg = load_config(str(path))
     assert cfg.loci.url == "http://127.0.0.1:7422" and cfg.loci.resolve_bearer() == "t0ken" and cfg.loci.timeout_seconds == 5
     assert (cfg.check.max_pairs, cfg.check.max_distance, cfg.check.guess, cfg.check.enabled) == (5, 0.8, False, True)
+    assert cfg.check.max_aging_pairs == 40 and warn_unknown_settings({"check": {"max_aging_pairs": 10}}) == []
     assert warn_unknown_settings({"loci": {"url": "x"}, "check": {"max_pairs": 5}}) == []
     assert "t0ken" not in repr(cfg.loci)
 

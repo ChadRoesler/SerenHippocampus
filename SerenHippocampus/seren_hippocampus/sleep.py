@@ -1179,8 +1179,12 @@ class Hippocampus:
             # 1b. the memories set against the facts (seren_hippocampus.checks).
             # What is asked tonight; and a memory that is asked about gets no
             # verdict of its own tonight - it is decided once the answer is in.
+            # A memory that ages by the sleep AFTER this one is asked about
+            # tonight too, so its answer is in when it comes up to be decided.
+            soon_ids = ({x["id"] for x in (self._mem.aging(2 * self._aging_window()).get("entries") or [])}
+                        - held_now) if aging_flow else set()
             checks, asked_ids = self._check_against_facts(
-                held_now, report, first={x["id"] for x in aging_now} if aging_flow else set())
+                held_now, report, first={x["id"] for x in aging_now} if aging_flow else set(), soon=soon_ids)
             if asked_ids and aging_flow:
                 waits = [x for x in aging_now if x["id"] in asked_ids]
                 if waits:
@@ -2388,18 +2392,23 @@ class Hippocampus:
         return f"{', '.join(parts)} across {', '.join(topics)[:200]}"
 
     # ── a memory set against the facts (seren_hippocampus.checks) ─────────
-    def _check_against_facts(self, held: set[str], report: dict[str, Any],
-                             first: Optional[set[str]] = None) -> tuple[list[dict[str, Any]], set[str]]:
+    def _check_against_facts(self, held: set[str], report: dict[str, Any], first: Optional[set[str]] = None,
+                             soon: Optional[set[str]] = None) -> tuple[list[dict[str, Any]], set[str]]:
         """Tonight's questions, and the memories that wait on them: (`check`
-        operations for the draft, at most check.max_pairs; the ids of every
-        memory with a pair near and not yet asked). Every short-term that
-        nothing holds is set against the fact store sentence by sentence; a
-        pair Memory has already marked as asked is passed over.
+        operations for the draft; the ids of every memory with a pair near and
+        not yet asked). Every short-term that nothing holds is set against the
+        fact store sentence by sentence; a pair Memory has already marked as
+        asked is passed over.
 
-        The memories in `first` (the ones at the end of their week) are asked
-        about before any other, nearest first, then the rest. A memory in the
-        second set that the night's questions did not reach is in it all the
-        same: it is not decided with a question about it unasked.
+        The memories in `first` (at the end of their week tonight) and in
+        `soon` (there by the sleep after this one) are asked about in full, on
+        top of the night's budget: every pair of theirs, a whole memory at a
+        time, `first` before `soon` and the oldest before the younger, up to
+        check.max_aging_pairs. One memory answered whole can be decided; the
+        nearest pair of each of twenty cannot. Everything else is asked nearest
+        first, at most check.max_pairs. A memory in the second set that the
+        night's questions did not reach is in it all the same: it is not
+        decided with a question about it unasked.
 
         Nothing, with no fact store named, with the checks off, on a Memory
         that does not take the operation, or when the fact store does not
@@ -2440,16 +2449,29 @@ class Hippocampus:
             self._log(f"the fact store did not answer; no memory is set against it tonight: {e}")
             report["checks"] = {"asked": 0, "why_none": f"the fact store did not answer: {e}"}
             return [], set()
-        found.sort(key=lambda p: (p[1]["id"] not in first, p[0]))
+        def said_at(row: dict[str, Any]) -> float:
+            return float((row.get("metadata") or {}).get("ts") or 0)
+
+        due_ids = first | (soon or set())
+        due = sorted((p for p in found if p[1]["id"] in due_ids),
+                     key=lambda p: (p[1]["id"] not in first, said_at(p[1]), p[1]["id"], p[0]))
+        rest = sorted((p for p in found if p[1]["id"] not in due_ids), key=lambda p: p[0])
+        budget, ceiling = max(0, int(cfg.max_pairs)), int(cfg.max_aging_pairs)
+        asking = (due[:ceiling] + rest[:budget]) if ceiling > 0 else (due + rest)[:budget]
         waiting = {p[1]["id"] for p in found}
         guessing = cfg.guess and self.model_configured
-        ops = [self._ask(s, sentence, hit, dist, float((s.get("metadata") or {}).get("ts") or 0) or None, guessing)
-               for dist, s, sentence, hit in found[: max(0, int(cfg.max_pairs))]]
+        ops = [self._ask(s, sentence, hit, dist, said_at(s) or None, guessing) for dist, s, sentence, hit in asking]
         report["checks"] = {"memories": memories, "searches": searches, "near": len(found), "asked": len(ops),
-                            "guessed": sum(1 for op in ops if op["check"]["guess"])}
+                            "guessed": sum(1 for op in ops if op["check"]["guess"]),
+                            # the queue, in numbers: what belongs to memories about to be decided, how
+                            # much of that was asked tonight, and every pair still unasked after tonight
+                            "aging_near": len(due),
+                            "aging_asked": sum(1 for p in asking if p[1]["id"] in due_ids),
+                            "left": len(found) - len(ops)}
         if ops:
             self._log(f"set {memories} memories against the facts: {len(found)} pair(s) near and not asked before, "
-                      f"asking about {len(ops)}")
+                      f"asking about {len(ops)} ({report['checks']['aging_asked']} of {len(due)} for memories about "
+                      f"to be decided), {len(found) - len(ops)} left for a later sleep")
         return ops + self._check_cores_against_facts(features, report, guessing), waiting
 
     def _ask(self, row: dict[str, Any], sentence: str, hit: dict[str, Any], dist: float, said_at: Optional[float],
@@ -2542,7 +2564,8 @@ class Hippocampus:
 
     def _held_words(self, row: dict[str, Any]) -> tuple[str, Optional[float]]:
         """What a held memory said that differed, and when: the sentence its
-        check asked about (from the draft that held it), else the memory."""
+        check asked about (from the draft that held it) with what the answer
+        rested on, else the memory."""
         meta = row.get("metadata") or {}
         said = None
         if meta.get("held_by_draft"):
@@ -2550,7 +2573,7 @@ class Hippocampus:
                 for op in (self._mem.draft(str(meta["held_by_draft"])).get("operations") or []):
                     chk = op.get("check") or {}
                     if op.get("kind") == "check" and str(chk.get("memory_id")) == row["id"] and chk.get("label") == "different":
-                        said = op.get("content")
+                        said = cx.recheck_note(op.get("content"), chk.get("basis"))
                         break
             except MemoryError:
                 pass
@@ -2654,7 +2677,8 @@ class Hippocampus:
                         continue
                     still.add(name)
                     if name not in flags and mark.get("newer") == "memory":
-                        got = self._loci.raise_recheck(project, key, ref=row["id"], note=mark.get("said"),
+                        got = self._loci.raise_recheck(project, key, ref=row["id"],
+                                                       note=cx.recheck_note(mark.get("said"), mark.get("basis")),
                                                        at=mark.get("memory_at")) or {}
                         if got.get("raised") or got.get("why") == "already raised":
                             flags[name] = "raised"

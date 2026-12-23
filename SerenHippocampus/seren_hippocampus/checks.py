@@ -39,6 +39,16 @@ tonight's draft gets no verdict tonight: letting it go while asking whether it
 is the newer word would answer the question by losing it. It is decided at
 the next sleep, with the answer in.
 
+AND ASKED ABOUT IN TIME (22 Dec 2026). Waiting for an answer is only safe
+when the answer comes. With one small budget for every question of the night,
+nearest first, twenty memories at the end of their week each got their nearest
+pair asked and none got all of them, so none could be decided: on one house 25
+sat past their week behind 263 pairs. So a memory that ages by the sleep after
+this one has every pair of its own asked tonight, on top of the night's
+budget, a whole memory at a time and the oldest first. In an ordinary week the
+answer is then in a sleep ahead and nothing waits at all; check.max_aging_pairs
+is the ceiling for a night with a backlog.
+
 THE CORES AS WELL (18 Dec 2026). A core is not about to be let go, so nothing
 about it is urgent; but a core is what a recall leads with, and one that
 disagrees with a fact is wrong in front of everybody, whichever of the two is
@@ -167,6 +177,14 @@ def worded_at(core: dict[str, Any]) -> Optional[float]:
         if at:
             return at
     return None
+
+
+def recheck_note(said: Any, basis: Any = None) -> str:
+    """What a recheck on a fact says to whoever settles it: the sentence that
+    differed, and what the answer rested on, when the reviewer said."""
+    said = " ".join(str(said or "").split())
+    basis = " ".join(str(basis or "").split())
+    return f"{said} [answered different because: {basis}]" if basis else said
 
 
 def asked_already(short: dict[str, Any]) -> set[str]:
