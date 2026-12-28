@@ -101,6 +101,61 @@ def test_a_target_it_was_not_shown_is_a_failure_and_the_chain_waits(memory, make
     assert h._open_chain(), "it waits for the next tend"
 
 
+def test_after_three_redrafts_that_cannot_be_used_the_operation_leaves_the_chain(memory, make_hippo):
+    """Seen live 27 Dec 2026: the same refused answer every ten minutes through
+    a night, the chain open the whole time and the next sleep held off."""
+    asked: list[str] = []
+    wrong = _core(memory, "A sleep fires when a brief is open.")
+    h = make_hippo(model=lambda p: asked.append(p) or as_json({"kind": "attach", "target_core_id": "0" * 32,
+                                                               "content": "x", "rationale": "made up"}))
+    _pin_candidates(h, [{"id": wrong, "content": "A sleep fires...", "topic": "t"}])
+    did = _denied_chain(memory, h, {"kind": "supersede", "content": "x", "target_core_id": wrong})
+    for _ in range(h.REDRAFT_TRIES - 1):
+        t = h.tend()
+        assert "not shown" in t["model_failures"][0]["why"] and t["ended"] == [] and h._open_chain()
+    assert h.state["redraft_tries"] == {f"{did}:0": h.REDRAFT_TRIES - 1}
+    last = h.tend()
+    assert last["model_failures"] == [] and last["resubmitted"] == [], "the last try is not one more failure to wait on"
+    assert last["ended"] == [did] and did in last["closed"] and not h._open_chain(), "the chain ends, and sleeps go on"
+    gave_up = [e for e in h.state["events"] if e["event"] == "redraft_given_up"]
+    assert len(gave_up) == 1 and (gave_up[0]["draft_id"], gave_up[0]["op"], gave_up[0]["tries"]) == (did, 0, h.REDRAFT_TRIES)
+    assert len(asked) == h.REDRAFT_TRIES
+    left = [e["content"] for e in memory.get("/short", params={"limit": 50}).json()["entries"]]
+    assert "the model runs on 7200" in left, "nothing was taken: its memory waits for a later sleep"
+    h.tend()
+    assert not h.state.get("redraft_tries"), "and the count goes with the chain"
+
+
+def test_an_answer_that_is_not_json_three_times_leaves_the_chain_too(memory, make_hippo):
+    wrong = _core(memory, "A sleep fires when a brief is open.")
+    h = make_hippo(model=lambda p: "I would attach it to the other core.")
+    did = _denied_chain(memory, h, {"kind": "supersede", "content": "x", "target_core_id": wrong})
+    for _ in range(h.REDRAFT_TRIES - 1):
+        assert "not the JSON asked for" in h.tend()["model_failures"][0]["why"]
+    assert h.tend()["ended"] == [did] and not h._open_chain()
+
+
+def test_a_usable_redraft_goes_back_without_waiting_for_one_that_failed(memory, make_hippo):
+    wrong = _core(memory, "A sleep fires when a brief is open.")
+
+    def model(p):
+        if "the kettle" in p:
+            return as_json({"kind": "new_core", "content": "The kettle lives on the left burner.", "rationale": "its own"})
+        return as_json({"kind": "attach", "target_core_id": "0" * 32, "content": "x", "rationale": "made up"})
+    h = make_hippo(model=model)
+    _pin_candidates(h, [{"id": wrong, "content": "A sleep fires...", "topic": "t"}])
+    a, b = short(memory, "the model runs on 7200", "t"), short(memory, "the kettle lives on the left burner", "t")
+    did = memory.post("/drafts", json={"operations": [
+        {"kind": "supersede", "content": "x", "target_core_id": wrong, "source_short_ids": [a], "topic": "t"},
+        {"kind": "supersede", "content": "the kettle", "target_core_id": wrong, "source_short_ids": [b], "topic": "t"}],
+        "attempt": 1, "extra": h._stamp()}).json()["id"]
+    review(memory, did, [{"op": 0, "verdict": "deny", "critique": "wrong core"},
+                         {"op": 1, "verdict": "deny", "critique": "wrong core: the kettle is its own fact"}])
+    t = h.tend()
+    ops = memory.get(f"/drafts/{t['resubmitted'][0]['draft_id']}").json()["operations"]
+    assert [o["content"] for o in ops] == ["The kettle lives on the left burner."], "one bad answer does not hold the other"
+
+
 def test_the_old_answer_shape_keeps_kind_and_target(memory, make_hippo):
     target = _core(memory, "The hippocampus drafts on a small local model.")
     h = make_hippo(model=lambda p: as_json({"content": "The hippocampus drafts on the 4B.", "rationale": "x"}))

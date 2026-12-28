@@ -617,6 +617,47 @@ class Hippocampus:
                 return None
         return None
 
+    @staticmethod
+    def _closed(text: str) -> str:
+        """An answer that is whole except for its closing braces, closed. Seen
+        live 28 Dec 2026: a redraft with the right kind, the right core, the
+        memory in full and its rationale, and no final "}" - refused as "not
+        the JSON asked for", three nights' worth of times. Only an answer that
+        stops between values is closed: one that stops inside a string was cut
+        off, and what it was saying is not known. Anything else comes back as
+        it was."""
+        t = re.sub(r"<think>.*?</think>", "", text or "", flags=re.S).strip()
+        start = t.find("{")
+        if start < 0:
+            return text
+        t = t[start:]
+        stack: list[str] = []
+        in_string = escaped = False
+        for ch in t:
+            if in_string:
+                if escaped:
+                    escaped = False
+                elif ch == "\\":
+                    escaped = True
+                elif ch == '"':
+                    in_string = False
+            elif ch == '"':
+                in_string = True
+            elif ch in "{[":
+                stack.append(ch)
+            elif ch in "}]":
+                if not stack:
+                    return text
+                stack.pop()
+        if in_string or not stack or t.rstrip()[-1:] in (",", ":", ""):
+            return text
+        closed = t.rstrip() + "".join("}" if ch == "{" else "]" for ch in reversed(stack))
+        try:
+            json.loads(closed)
+        except ValueError:
+            return text
+        return closed
+
     # ── public entry points ───────────────────────────────────────────────
     @_scoped("sleep-")
     def sleep(self, ask_for_brief: bool = False) -> dict[str, Any]:
@@ -1345,6 +1386,7 @@ class Hippocampus:
         sleep cycle with its tidy (age out, near-term, sweep). Returns the
         tidy's report."""
         cluster_id = d.get("cluster_id") or d["id"]
+        self._note_promotions(chain or [d])
         for x in chain or [d]:
             if x.get("status") == "reviewed":
                 try:
@@ -2304,13 +2346,39 @@ class Hippocampus:
             report["promotions"] = {"skipped": "the installed Memory has no promote operation (no 'promote' in /health features)"}
             return []
         try:
-            hot = self._mem.hot_satellites(min_hits=cfg.promote_satellite_min_hits, limit=cfg.promote_satellites_per_sleep)
+            # more than a night's worth: some of these are passed over below
+            hot = self._mem.hot_satellites(min_hits=cfg.promote_satellite_min_hits,
+                                           limit=max(1, int(cfg.promote_satellites_per_sleep)) * 4)
         except MemoryError as e:
             self._log(f"could not read the hot satellites: {e}")
             report["promotions"] = {"skipped": f"hot satellites unreadable: {e}"}
             return []
         ops: list[dict[str, Any]] = []
+        denied = dict(self.state.get("promotions_denied") or {})
+        asked = dict(self.state.get("promotions_asked") or {})
+        twins: list[str] = []
+        waiting: list[str] = []
         for h in hot:
+            if len(ops) >= int(cfg.promote_satellites_per_sleep):
+                break
+            hits = int(h.get("hits") or 0)
+            # NOT AGAIN TOMORROW (28 Dec 2026). The recall count only grows, so a
+            # promotion the reviewer denied for good was proposed again at every
+            # sleep, word for word (seen live 2 Dec 2026, three nights running;
+            # one promotion in twenty-two was approved that month). One denied is
+            # asked about again when it has been recalled as much again.
+            if h["id"] in denied and hits < 2 * max(1, int(denied[h["id"]])):
+                waiting.append(h["id"])
+                continue
+            # AND NOT ITS OWN CORE TWICE. A satellite whose words its core already
+            # says would be that core again, under another id.
+            twin = self._says_already(h)
+            if twin:
+                twins.append(h["id"])
+                self._log(f"satellite {h['id'][:8]} is not proposed as a core: core {twin[:8]}, which it hangs "
+                          "under, already says it")
+                continue
+            asked[h["id"]] = hits
             why, text = (None, None)
             if self.model_configured:
                 why, text = self._retell_one({"id": h["id"], "content": h.get("content") or ""})
@@ -2326,10 +2394,54 @@ class Hippocampus:
                              f"words ({how}): deny with 'retell it', or retell it yourself on the last attempt.")
             ops.append({"kind": "promote", "target_satellite_id": h["id"], "content": text or (h.get("content") or ""),
                         "topic": h.get("topic"), "evidence_count": 1, "rationale": rationale})
+        self.state["promotions_asked"] = dict(list(asked.items())[-500:])
         report["promotions"] = {"proposed": len(ops), "retold": sum(1 for o in ops if "Retold above" in o["rationale"])}
+        if twins:
+            report["promotions"]["said_by_its_core"] = len(twins)
+        if waiting:
+            report["promotions"]["denied_before"] = len(waiting)
         if ops:
             self._log(f"proposing {len(ops)} promotion(s): satellites recalled {cfg.promote_satellite_min_hits}+ times on their own")
         return ops
+
+    PROMOTE_TWIN = 0.85          # this much of a satellite's words in its own core: the core already says it
+
+    def _says_already(self, hot: dict[str, Any]) -> Optional[str]:
+        """The core a hot satellite hangs under that already says what it says
+        (PROMOTE_TWIN of its words), or None. Too few words to judge is None:
+        a threshold is for the clear case."""
+        words = _significant(hot.get("content") or "")
+        if len(words) < GROUNDED_MIN_WORDS:
+            return None
+        for cid in hot.get("cores") or []:
+            core = self._mem.core(str(cid))
+            said = _significant((core or {}).get("content") or "")
+            if said and len(words & said) / len(words) >= self.PROMOTE_TWIN:
+                return str(cid)
+        return None
+
+    def _note_promotions(self, chain: list[dict[str, Any]]) -> None:
+        """What became of the promotions in a chain that has ended: one denied
+        to the last is remembered with the recall count it was proposed at
+        (see _propose_promotions); one approved is forgotten here, since it is
+        a core now and Memory no longer lists it."""
+        last: dict[str, str] = {}
+        for x in sorted(chain or [], key=lambda x: int(x.get("attempt", 1) or 1)):
+            for op in x.get("operations") or []:
+                if op.get("kind") == "promote" and op.get("target_satellite_id"):
+                    last[str(op["target_satellite_id"])] = str(op.get("status") or "")
+        if not last:
+            return
+        denied = dict(self.state.get("promotions_denied") or {})
+        asked = dict(self.state.get("promotions_asked") or {})
+        for sid, status in last.items():
+            if status == "denied":
+                denied[sid] = max(int(asked.get(sid) or 0), int(self._cfg.sleep.promote_satellite_min_hits))
+            elif status == "approved":
+                denied.pop(sid, None)
+                asked.pop(sid, None)
+        self.state["promotions_denied"] = dict(list(denied.items())[-500:])
+        self.state["promotions_asked"] = dict(list(asked.items())[-500:])
 
     def _redraft_promote(self, op: dict[str, Any]) -> list[dict[str, Any]]:
         """A denied promote has no fragments to redraft from: the episode is
@@ -2737,7 +2849,7 @@ class Hippocampus:
                 self._withdrawn = 0
                 new_ops = self._redraft(self._resolve_target_ops(denied, d), made=self._chain_cores(chain),
                                         draft_ops=d.get("operations") or [],
-                                        aging=(d.get("extra") or {}).get("sleep_flow") == "aging")
+                                        aging=(d.get("extra") or {}).get("sleep_flow") == "aging", draft_id=d["id"])
                 if self._withdrawn:
                     report.setdefault("withdrawn", {})[cluster_id] = self._withdrawn
                 if not new_ops:
@@ -2774,6 +2886,11 @@ class Hippocampus:
                 self._emit("tend_resubmitted", draft_id=out.get("id"), cluster_id=cluster_id,
                            attempt=attempt, operations=len(new_ops),
                            terminal=attempt >= self._cfg.sleep.max_attempts)
+            # the tries counted against a draft go when it is no longer waiting for a redraft
+            waiting = {d["id"] for d in reviewed}
+            if self.state.get("redraft_tries"):
+                self.state["redraft_tries"] = {k: v for k, v in self.state["redraft_tries"].items()
+                                               if k.split(":")[0] in waiting}
             self._tend_holds(report)
             self._tend_odds(report)
         except (MemoryError, Exception) as e:  # noqa: BLE001
@@ -2861,10 +2978,35 @@ class Hippocampus:
                 seen.append(n)
         return seen
 
+    # How many times one denied operation is asked for again after an answer
+    # that cannot be used, before it leaves the chain (28 Dec 2026).
+    REDRAFT_TRIES = 3
+
+    def _gave_up(self, draft_id: Optional[str], op: dict[str, Any], why: str) -> bool:
+        """Count an unusable redraft of one operation, and say whether that was
+        the last try. Asked again, a small model gives the same answer to the
+        same prompt: on 27 Dec 2026 one operation was refused the same way
+        every ten minutes through the night, and its chain held every later
+        sleep off. After REDRAFT_TRIES the operation leaves the chain; nothing
+        was taken from short-term, so its memory is decided at a later sleep."""
+        if not draft_id or op.get("index") is None:
+            return False
+        tries = dict(self.state.get("redraft_tries") or {})
+        key = f"{draft_id}:{op.get('index')}"
+        tries[key] = int(tries.get(key, 0)) + 1
+        self.state["redraft_tries"] = tries
+        if tries[key] < self.REDRAFT_TRIES:
+            return False
+        self._log(f"operation {op.get('index')} of draft {draft_id}: {tries[key]} redrafts that could not be used "
+                  f"({why}); it leaves the chain and its memory waits for a later sleep")
+        self._emit("redraft_given_up", draft_id=draft_id, op=op.get("index"), topic=op.get("topic"),
+                   tries=tries[key], why=why)
+        return True
+
     def _redraft(self, denied: list[dict[str, Any]],
                  made: Optional[list[dict[str, Any]]] = None,
                  draft_ops: Optional[list[dict[str, Any]]] = None,
-                 aging: bool = False) -> list[dict[str, Any]]:
+                 aging: bool = False, draft_id: Optional[str] = None) -> list[dict[str, Any]]:
         shorts = {s["id"]: s for s in self._mem.shorts(limit=self._cfg.sleep.max_entries_per_run)}
         if not self.model_configured:
             # One redraft needs no model: a verbatim the reviewer sent under a core
@@ -2938,14 +3080,33 @@ class Hippocampus:
             # A CORE THE CRITIQUE NAMES IS A CORE TO SHOW. The reviewer wrote
             # 'attach to core 4e90f3c3...' and the redraft did - and was refused
             # for naming a core it had not been shown (six times on 2 Oct 2026).
+            # AND AN EPISODE THE CRITIQUE NAMES MEANS THE CORE IT HANGS UNDER
+            # (28 Dec 2026). A reviewer reads cores and their episodes side by
+            # side and can name an episode's id where a core's was meant; the
+            # redraft obeyed, and an episode is not a core it was shown. Its
+            # core is shown, and the episode's id is taken to mean that core.
             shown = {c["id"] for c in candidates}
+            meant: list[tuple[str, str]] = []
             for cid in re.findall(r"\b[0-9a-f]{32}\b", op.get("critique") or ""):
                 if cid not in shown:
                     core = self._mem.core(cid)
-                    if core and (core.get("metadata") or {}).get("kind", "core") == "core":
-                        candidates.append({"id": cid, "content": core.get("content") or "",
-                                           "topic": (core.get("metadata") or {}).get("topic")})
+                    meta = (core or {}).get("metadata") or {}
+                    if core and meta.get("kind", "core") == "core":
+                        candidates.append({"id": cid, "content": core.get("content") or "", "topic": meta.get("topic")})
                         shown.add(cid)
+                    elif core and meta.get("kind") == "satellite" and meta.get("core_id"):
+                        home = str(meta["core_id"])
+                        parent = self._mem.core(home)
+                        pmeta = (parent or {}).get("metadata") or {}
+                        if not parent or pmeta.get("kind", "core") != "core" or pmeta.get("superseded_by"):
+                            continue
+                        mine = next((c for c in candidates if c["id"] == home), None)
+                        if mine is None:
+                            mine = {"id": home, "content": parent.get("content") or "", "topic": pmeta.get("topic")}
+                            candidates.append(mine)
+                            shown.add(home)
+                        mine["also"] = sorted(set(mine.get("also") or []) | {cid})
+                        meant.append((cid, home))
             mentioned = [n for n in self._ops_mentioned(op.get("critique")) if n != op.get("index")]
             sib_lines = []
             for n in mentioned:
@@ -2964,6 +3125,10 @@ class Hippocampus:
                                      f"core it becomes, answer \"target_op\": {n} (no target_core_id). It said: {said}")
             sib_block = ("Other operations in this draft that the critique mentions:\n" + "\n".join(sib_lines) + "\n\n"
                          if sib_lines else "")
+            if meant:
+                sib_block += ("".join(f"The critique names ({cid}). That is an episode kept under core ({home}): to put "
+                                      f"this operation where the critique says, answer \"target_core_id\": \"{home}\".\n"
+                                      for cid, home in meant) + "\n")
             core_lines = self._core_lines(candidates)
             target_line = target or ("(none - it pointed at a new core in its draft that was not approved)"
                                      if op.get("_target_op_denied") else "(none)")
@@ -3003,6 +3168,12 @@ class Hippocampus:
                 call.update(error=str(e), seconds=round(time.time() - t0, 2), ops=[])
                 self._model_failure("redraft", op.get("topic"), str(e))
                 continue
+            if self._json_from(raw) is None:
+                whole = self._closed(raw)
+                if whole != raw:
+                    call["closed"] = raw                   # as it arrived, for a replay to see
+                    self._log(f"operation {op.get('index')}: the redraft stopped short of its closing brace; closed")
+                    raw = whole
             call.update(answer=raw, seconds=round(time.time() - t0, 2))
             new = self._parse_redraft(raw, denied_op, call["entries"], candidates, op_cores, pending, aging=aging)
             if new is not None and new.get("withdrawn"):
@@ -3013,13 +3184,20 @@ class Hippocampus:
             call["ops"] = [new] if new else []
             if new is None and not isinstance(self._json_from(raw), dict):
                 call["error"] = "not the JSON asked for"
+                if self._gave_up(draft_id, op, "not the JSON asked for"):
+                    call["gave_up"] = True
+                    continue
                 self._model_failure("redraft", op.get("topic"), "the model's answer was not the JSON asked for: "
                                     + repr((raw or "")[:160]))
                 continue
             if new is None and self._invented_target(raw, candidates, op_cores, pending):
                 # A target it was not shown: a failure, like bad JSON - the next
                 # tend asks again rather than landing a guess or ending the chain.
+                # Not for ever: after REDRAFT_TRIES the operation leaves the chain.
                 call["error"] = "a target core it was not shown"
+                if self._gave_up(draft_id, op, "it named a core it was not shown"):
+                    call["gave_up"] = True
+                    continue
                 self._model_failure("redraft", op.get("topic"), "the redraft named a core it was not shown")
                 continue
             if new is None:
@@ -3142,18 +3320,24 @@ class Hippocampus:
         """Where a redraft answer points: (core id, None), (None, the index of
         an operation being redrafted beside it), or (None, None) when it names
         nothing real. A core id may be given whole or as its first 8+
-        characters, the way a critique writes it; an operation of the draft by
-        number, as target_op or (seen live) as the target_core_id itself."""
+        characters, the way a critique writes it; an episode the critique named
+        (a candidate's `also`) means the core it hangs under; an operation of
+        the draft by number, as target_op or (seen live) as the target_core_id
+        itself."""
         ids = [c["id"] for c in candidates]
+        # an episode the critique named, for the core it hangs under (see _redraft)
+        also = {a: c["id"] for c in candidates for a in (c.get("also") or [])}
         t = parsed.get("target_core_id")
         if isinstance(t, str):
             t = t.strip()
             if t in ids:
                 return t, None
+            if t in also:
+                return also[t], None
             if len(t) >= 8:
-                near = [i for i in ids if i.startswith(t)]
+                near = {i for i in ids if i.startswith(t)} | {c for a, c in also.items() if a.startswith(t)}
                 if len(near) == 1:
-                    return near[0], None
+                    return near.pop(), None
         n: Optional[int] = None
         for v in (parsed.get("target_op"), t):
             if isinstance(v, bool):
@@ -3166,6 +3350,44 @@ class Hippocampus:
                 return (op_cores or {})[n], None
             if n in (pending or set()):
                 return None, n
+        return None, None
+
+    def _critique_target(self, op: dict[str, Any], candidates: list[dict[str, Any]],
+                         op_cores: Optional[dict[int, str]] = None,
+                         pending: Optional[set[int]] = None) -> tuple[Optional[str], Optional[int]]:
+        """The one place a critique sends an operation, when it names exactly
+        one: a core by its whole id (or an episode, for the core it hangs
+        under), or another operation of the draft by number. The core the
+        denied operation was aimed at does not count: a critique names it to
+        say what is wrong. Nor does one given after "also": that is a second
+        home for the same episode, not the place it goes. (core id, None),
+        (None, an operation being redrafted beside it), or (None, None) when
+        the critique names no place or more than one - then nobody guesses."""
+        ids = {c["id"] for c in candidates}
+        also = {a: c["id"] for c in candidates for a in (c.get("also") or [])}
+        was = op.get("target_core_id")
+        critique = op.get("critique") or ""
+        second = set(re.findall(r"\balso\b[\s:,(]*(?:to|under|on|core|in)?[\s:(]*([0-9a-f]{32})\b", critique, flags=re.I))
+        cores: set[str] = set()
+        for cid in re.findall(r"\b[0-9a-f]{32}\b", critique):
+            if cid in second:
+                continue
+            cid = also.get(cid, cid)
+            if cid in ids and cid != was:
+                cores.add(cid)
+        ops: set[int] = set()
+        for n in self._ops_mentioned(op.get("critique")):
+            if n == op.get("index"):
+                continue
+            if n in (op_cores or {}):
+                if (op_cores or {})[n] != was:
+                    cores.add((op_cores or {})[n])
+            elif n in (pending or set()):
+                ops.add(n)
+        if len(cores) == 1 and not ops:
+            return next(iter(cores)), None
+        if len(ops) == 1 and not cores:
+            return None, next(iter(ops))
         return None, None
 
     def _parse_redraft(self, raw: str, op: dict[str, Any], src: list[dict[str, Any]],
@@ -3222,7 +3444,16 @@ class Hippocampus:
             if kind == "new_core":
                 target = None
             elif parsed.get("target_core_id") in (None, "") and parsed.get("target_op") is None:
-                if target not in {c["id"] for c in candidates}:
+                # It named no place. Where the critique names exactly one, that is
+                # the place (28 Dec 2026: "make this an attach to the core op 1
+                # created" came back as an attach to nothing, and was dropped
+                # every ten minutes). Else the old target holds, if it was shown.
+                there, beside = self._critique_target(op, candidates, op_cores, pending)
+                if there is not None or beside is not None:
+                    target, wants = there, beside
+                    self._log(f"operation {op.get('index')}: the redraft named no target; "
+                              "it goes where the critique says")
+                elif target not in {c["id"] for c in candidates}:
                     return None                                # said nothing, and the old target is not a core shown
             else:
                 target, wants = self._target_of(parsed, candidates, op_cores, pending)
@@ -3230,6 +3461,21 @@ class Hippocampus:
                     wants = None                               # itself is not a place to put it
                 if target is None and wants is None:
                     return None                                # invented: see _invented_target
+                if target is not None and target == op.get("target_core_id"):
+                    # Aimed where the denied one was aimed. A critique that names
+                    # one other place has said where it goes, and a redraft does
+                    # what the critique says (ten of these in the week of 22 Dec
+                    # 2026: "still the wrong core, the redraft aimed at it again").
+                    # Only where the critique says the target is what is wrong:
+                    # one that asks for other words may name a core in passing.
+                    said = op.get("critique") or ""
+                    moves = (re.search(r"wrong (core|target|home)|\btarget_core_id\b|closer home", said, flags=re.I)
+                             and not re.search(r"\bright (core|target)\b", said, flags=re.I))
+                    there, beside = self._critique_target(op, candidates, op_cores, pending) if moves else (None, None)
+                    if there is not None or beside is not None:
+                        target, wants = there, beside
+                        self._log(f"operation {op.get('index')}: the redraft kept the target that was denied; "
+                                  "it goes where the critique says")
         content, cut = strip_scaffolding(str(parsed.get("content") or ""))
         if cut:
             self._log(f"operation {op.get('index')}: cut prompt scaffolding out of the redraft's text")

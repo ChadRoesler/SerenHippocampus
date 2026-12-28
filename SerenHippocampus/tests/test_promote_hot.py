@@ -123,3 +123,59 @@ def test_a_gone_or_promoted_satellite_withdraws(memory, make_hippo, hot):
     review(memory, did, [{"op": 0, "verdict": "approve"}])
     stale = {"index": 2, "kind": "promote", "target_satellite_id": hot["sat"], "content": EPISODE, "status": "denied", "critique": "retell it"}
     assert h._redraft_promote(stale) == [] and h._withdrawn == 2
+
+
+# ── not again tomorrow, and not its own core twice (28 Dec 2026) ─────────────
+
+def _recall(memory, hot, q="the flooding harbour game with cheat codes"):
+    hits = memory.post("/search", json={"query": q, "n_results": 5, "include_short": False, "include_near": False}).json()["hits"]
+    assert hits[0]["matched_via"]["id"] == hot["sat"]
+
+
+def test_a_promotion_denied_for_good_is_not_proposed_again_until_it_is_recalled_as_much_again(memory, make_hippo, hot):
+    """Seen live 2 Dec 2026: the same promotion, word for word, three nights
+    running. The recall count only grows, so nothing ever took it off the list."""
+    h = make_hippo(max_attempts=1)                          # one attempt: a denial is for good
+    h._cfg.sleep.promote_satellite_min_hits = 2
+    first = h._sleep()
+    (op,) = [o for o in memory.get(f"/drafts/{first['draft_id']}").json()["operations"] if o["kind"] == "promote"]
+    review(memory, first["draft_id"], [{"op": op["index"], "verdict": "deny", "critique": "its core already tells this"}])
+    h.tend()
+    assert h.state["promotions_denied"] == {hot["sat"]: 2}, "remembered with the count it was proposed at"
+    report: dict = {}
+    assert h._propose_promotions(report) == [] and report["promotions"] == {"proposed": 0, "retold": 0, "denied_before": 1}
+    _recall(memory, hot)                                    # three recalls: not yet as much again
+    assert h._propose_promotions({}) == []
+    _recall(memory, hot)                                    # four: it has earned a second look
+    again = h._propose_promotions({})
+    assert [o["target_satellite_id"] for o in again] == [hot["sat"]]
+
+
+def test_an_approved_promotion_leaves_nothing_behind(memory, make_hippo, hot):
+    h = make_hippo(max_attempts=1)
+    h._cfg.sleep.promote_satellite_min_hits = 2
+    first = h._sleep()
+    (op,) = [o for o in memory.get(f"/drafts/{first['draft_id']}").json()["operations"] if o["kind"] == "promote"]
+    review(memory, first["draft_id"], [{"op": op["index"], "verdict": "approve"}])
+    h.tend()
+    assert not h.state.get("promotions_denied") and hot["sat"] not in (h.state.get("promotions_asked") or {})
+
+
+def test_a_satellite_its_core_already_says_is_not_proposed(memory, make_hippo):
+    if "promote" not in memory.get("/health").json().get("features", []):
+        pytest.skip("the installed seren-memory predates the promote operation")
+    said: list[str] = []
+    core = _core(memory, "Tidewater is a push-your-luck tile game set in a flooding harbour, and its cheat codes "
+                         "flood a neighbour's dock. The user designed it over one winter.")
+    sat = _attach(memory, core, EPISODE)
+    for q in ("the flooding harbour game with cheat codes", "cheat codes flooding the neighbour's dock"):
+        memory.post("/search", json={"query": q, "n_results": 5, "include_short": False, "include_near": False})
+    h = make_hippo()
+    h._log = said.append
+    h._cfg.sleep.promote_satellite_min_hits = 1
+    listed = [x["id"] for x in h._mem.hot_satellites(min_hits=1, limit=10)]
+    if sat not in listed:
+        pytest.skip("the searches found the core by its own words, so the episode was never counted")
+    report: dict = {}
+    assert h._propose_promotions(report) == []
+    assert report["promotions"]["said_by_its_core"] == 1 and any("already says it" in m for m in said)
