@@ -296,6 +296,14 @@ class SleepConfig(BaseModel):
     # the answer (model.max_tokens) share the rest.
     candidate_cores: int = 8
     core_chars: int = 600
+    # What each memory finds BY ITSELF, written beside the call and shown to
+    # nobody (29 Dec 2026): the cores a search for that one memory reaches, in
+    # order, with their distances, this many rows deep. The candidates above
+    # are one list for the whole pile, with the orbit first; when the reviewer
+    # sends a memory to another core, this says whether that core was there to
+    # be found, and how far down. Measured after the fact on 28 Dec it could
+    # only be guessed: a memory that has landed finds itself. 0 turns it off.
+    nearest_rows: int = 24
     # Sleep at a wall-clock time instead of every interval_seconds: "03:30"
     # (local time, HH:MM). Empty keeps the drifting interval. Either way a
     # process that boots overdue sleeps after warmup_seconds, not a full

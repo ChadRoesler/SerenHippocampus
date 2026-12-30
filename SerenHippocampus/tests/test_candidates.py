@@ -120,3 +120,59 @@ def test_a_memory_that_cannot_be_searched_means_no_cores_and_says_so(memory, mak
     h._mem.search_long = boom
     assert h._candidates([{"content": "x"}]) == []
     assert any("candidate search failed" in m for m in said)
+
+
+# ── what each memory finds by itself, written down (29 Dec 2026) ─────────────
+
+def _two_subjects(memory):
+    games = _core(memory, "The user makes board games.", "games")
+    _attach(memory, games, "Tidewater is a push-your-luck tile game set in a flooding harbour.")
+    boats = _core(memory, "The user restores a wooden sailing dinghy.", "boats")
+    _attach(memory, boats, "The dinghy's centreboard case was re-glued with epoxy in March.")
+    return games, boats
+
+
+def test_each_memory_s_own_nearest_cores_are_written_down(memory, make_hippo):
+    """28 Dec 2026: of eight filings I sent to another core, the right core
+    was shown twice, and whether it was THERE to be found could only be
+    guessed afterwards, because a memory that has landed finds itself."""
+    h = make_hippo()
+    games, boats = _two_subjects(memory)
+    pile = [{"id": "m-tide", "content": "Tidewater the harbour tile game got a boss expansion."},
+            {"id": "m-boat", "content": "The dinghy centreboard case leaks again after the epoxy."}]
+    got = h._candidates(pile)
+    near = h._nearest_for(got)
+    assert [n["id"] for n in near] == ["m-tide", "m-boat"] and [n["entry"] for n in near] == [0, 1]
+    tide, boat = near
+    assert tide["cores"][0]["id"] == games and boat["cores"][0]["id"] == boats, "each memory's own first core"
+    first = tide["cores"][0]
+    assert first["row"] == 1 and first["via"] in ("core", "satellite") and 0 <= first["distance"] < 2
+    assert len({c["id"] for c in tide["cores"]}) == len(tide["cores"]), "a core is listed once, at its best row"
+    assert tide["rows"] >= len(tide["cores"])
+    assert h._nearest_for(list(got)) == [], "another list has no such record"
+
+
+def test_the_record_changes_nothing_the_model_is_shown(memory, make_hippo):
+    h = make_hippo()
+    _two_subjects(memory)
+    pile = [{"id": "m-tide", "content": "Tidewater the harbour tile game got a boss expansion."},
+            {"id": "m-boat", "content": "The dinghy centreboard case leaks again after the epoxy."}]
+    h._cfg.sleep.nearest_rows = 0
+    plain = h._candidates(pile)
+    assert h._nearest_for(plain) == [], "0 turns the record off"
+    h._cfg.sleep.nearest_rows = 24
+    assert h._candidates(pile) == plain
+
+
+def test_a_record_that_cannot_be_made_costs_nothing(memory, make_hippo):
+    h = make_hippo()
+    games, _ = _two_subjects(memory)
+    real = h._mem.search_long
+
+    def flaky(q, n=5):
+        if n == h._cfg.sleep.nearest_rows:
+            raise RuntimeError("the deep search fell over")
+        return real(q, n=n)
+    h._mem.search_long = flaky
+    got = h._candidates([{"id": "m-tide", "content": "Tidewater the harbour tile game got a boss expansion."}])
+    assert games in [c["id"] for c in got] and h._nearest_for(got) == []

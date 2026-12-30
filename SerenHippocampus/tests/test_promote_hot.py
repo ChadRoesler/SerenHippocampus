@@ -179,3 +179,66 @@ def test_a_satellite_its_core_already_says_is_not_proposed(memory, make_hippo):
     report: dict = {}
     assert h._propose_promotions(report) == []
     assert report["promotions"]["said_by_its_core"] == 1 and any("already says it" in m for m in said)
+
+
+# ── no is an answer (29 Dec 2026) ───────────────────────────────────────────
+
+REFUSALS = [
+    "Do not promote. A deployment step from 17 Oct is not a story of its own, and two near-duplicates of it already sit there.",
+    "Still do not promote. Trimming the date off does not answer the critique.",
+    "Do not promote after all. One plain line about a backup run is evidence for its core, not a core of its own.",
+    "Should not be a core: its two cores already carry it, and a third would only compete with them.",
+    "This shouldn't be promoted; leave it a satellite.",
+    "Don't promote it.",
+]
+RETELLS = [
+    "retell it",
+    "retell it. The content is the episode copied word for word. If it is promoted it should be told as a core.",
+    "Retell it, do not promote it word for word.",
+    "too long, and keep the dock",
+    "its core already tells this",          # unclear is not a refusal: it is retold, and denied again if that was meant
+    "",
+]
+
+
+@pytest.mark.parametrize("critique", REFUSALS)
+def test_a_refused_promotion_is_not_drafted_again(memory, make_hippo, hot, critique):
+    """Seen live 29 Dec 2026: three promotions I had refused came back on both
+    redrafts, were refused three times, and made a chain that had landed
+    everything else read 'ended denied'."""
+    h = make_hippo()
+    asked: list = []
+    h._retell_one = lambda core, critique=None: (asked.append(core["id"]), (None, "A retelling."))[1]
+    denied = {"index": 3, "kind": "promote", "target_satellite_id": hot["sat"], "content": EPISODE,
+              "topic": "games", "status": "denied", "critique": critique}
+    assert h._redraft_promote(denied) == []
+    assert asked == [], "the model is not asked to reword what was refused"
+    assert h._withdrawn == 1 and h._let_go == 1
+
+
+@pytest.mark.parametrize("critique", RETELLS)
+def test_a_critique_about_the_wording_is_still_retold(memory, make_hippo, hot, critique):
+    h = make_hippo()
+    h._retell_one = lambda core, critique=None: (None, "Tidewater: the harbour game where a cheat code drowns a dock.")
+    denied = {"index": 3, "kind": "promote", "target_satellite_id": hot["sat"], "content": EPISODE,
+              "topic": "games", "status": "denied", "critique": critique}
+    out = h._redraft_promote(denied)
+    assert len(out) == 1 and out[0]["kind"] == "promote" and h._let_go == 0
+
+
+def test_a_chain_whose_only_denial_is_a_refused_promotion_closes_as_landed(memory, make_hippo, hot):
+    h = make_hippo()                                        # three attempts allowed
+    h._cfg.sleep.promote_satellite_min_hits = 2
+    h._retell_one = lambda core, critique=None: (None, "A retelling nobody asked for.")
+    first = h._sleep()
+    (op,) = [o for o in memory.get(f"/drafts/{first['draft_id']}").json()["operations"] if o["kind"] == "promote"]
+    review(memory, first["draft_id"], [{"op": op["index"], "verdict": "deny",
+                                        "critique": "Do not promote. Its core already tells this."}])
+    report = h.tend()
+    assert report["resubmitted"] == [], "nothing comes back for a second no"
+    assert first["draft_id"] in report["closed"] and report["ended"] == [], "it landed: nothing failed and nothing waits"
+    assert report["promotions_refused"] == {first["draft_id"]: 1}
+    assert first["draft_id"] not in (h.state.get("ended_chains") or [])
+    assert memory.get(f"/drafts/{first['draft_id']}").json()["status"] == "closed"
+    assert h.state["promotions_denied"] == {hot["sat"]: 2}, "and the next sleeps do not ask again either"
+    assert h._propose_promotions({}) == []

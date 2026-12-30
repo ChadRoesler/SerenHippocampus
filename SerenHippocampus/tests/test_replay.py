@@ -79,6 +79,17 @@ def test_every_draft_and_redraft_saves_its_model_calls(memory, make_hippo):
     assert [p["draft_id"] for p in rp.list_packets(h._state_path())][:2] == [again, did]
 
 
+def test_a_saved_call_says_what_each_memory_found_by_itself(memory, make_hippo):
+    """The record rides in the draft's packet, beside the candidates the model
+    was shown, so a later look does not have to rebuild the store as it was."""
+    did = memory.post("/drafts", json={"operations": [{"kind": "new_core", "content": "The NUC runs Ubuntu focal.", "topic": "nuc"}]}).json()["id"]
+    core = review(memory, did, [{"op": 0, "verdict": "approve"}])["results"][0]["long_term_id"]
+    h, did = _seed(memory, make_hippo)
+    call = rp.load_packet(h._state_path(), did)["calls"][0]
+    assert {n["id"] for n in call["nearest"]} == {e["id"] for e in call["entries"]}
+    assert all(n["cores"] and n["cores"][0]["id"] == core for n in call["nearest"])
+
+
 def test_a_replay_puts_a_candidate_beside_the_original_and_submits_nothing(memory, make_hippo, candidate):
     h, did = _seed(memory, make_hippo)
     review(memory, did, [{"op": 0, "verdict": "approve"}])

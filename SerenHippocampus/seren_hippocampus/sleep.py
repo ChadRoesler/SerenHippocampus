@@ -409,6 +409,8 @@ class Hippocampus:
         self._fold_quiet_tends()
         self._model_failures: list[dict[str, Any]] = []
         self._withdrawn = 0                                # denied ops the redraft dropped, per tend
+        self._let_go = 0                                   # of those, promotions the reviewer refused for good
+        self._nearest: tuple[int, list[dict[str, Any]]] = (0, [])   # what each memory found alone, for the last candidates
         self._hint_hits: dict[tuple[str, str], list[str]] = {}   # per sleep: (promote|noise, hint) -> topics
         self._next_redraft_at = 0.0                        # tend cycle on: the loop redrafts no sooner than this
         self._nudged = False                               # 'your turn': the next tick redrafts whatever the clock says
@@ -1758,7 +1760,7 @@ class Hippocampus:
                     for r in rows]
         call: dict[str, Any] = {"stage": "decide", "topic": topic, "prompt": prompt, "entries": saved(entries),
                                 "context": saved(context), "candidates": candidates, "evidence": evidence,
-                                "allowed_new": allowed_new}
+                                "allowed_new": allowed_new, "nearest": self._nearest_for(candidates)}
         if self._capture is not None:
             self._capture.append(call)
         t0 = time.time()
@@ -2062,7 +2064,50 @@ class Hippocampus:
                 if cid in orbit_d:
                     c["orbit_distance"] = round(orbit_d[cid], 4)
             out.append(c)
+        self._nearest = (id(out), self._nearest_cores(entries))
         return out
+
+    def _nearest_cores(self, entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """What each memory of the pile finds by itself: the cores a search for
+        that one memory reaches, in order, a satellite counting for its core.
+        A record and nothing else - its own searches, after the candidates are
+        chosen, so what the model is shown is the same with it or without it;
+        a search that fails leaves that memory's list out and is not an error."""
+        deep = int(getattr(self._cfg.sleep, "nearest_rows", 0) or 0)
+        if deep <= 0:
+            return []
+        out: list[dict[str, Any]] = []
+        for i, e in enumerate(entries[: self.MAX_CANDIDATE_QUERIES]):
+            text = (e.get("content") or "").strip()
+            if not text or not e.get("id"):
+                continue
+            try:
+                hits = self._mem.search_long(text[:1500], n=deep)
+            except Exception:  # noqa: BLE001 - a record must never cost a draft
+                continue
+            cores: list[dict[str, Any]] = []
+            seen: set[str] = set()
+            for row, h in enumerate(hits):
+                meta = h.get("metadata") or {}
+                if meta.get("superseded_by"):
+                    continue
+                sat = meta.get("kind", "core") == "satellite"
+                cid = meta.get("core_id") if sat else h.get("id")
+                if not cid or cid in seen:
+                    continue
+                seen.add(cid)
+                found = {"id": cid, "row": row + 1, "via": "satellite" if sat else "core"}
+                d = h.get("raw_distance")
+                if isinstance(d, (int, float)):
+                    found["distance"] = round(float(d), 4)
+                cores.append(found)
+            out.append({"entry": i, "id": e.get("id"), "rows": len(hits), "cores": cores})
+        return out
+
+    def _nearest_for(self, candidates: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """The record that goes with THESE candidates, or nothing: a call made
+        with a list this did not build has no such record."""
+        return self._nearest[1] if self._nearest[0] == id(candidates) else []
 
     @staticmethod
     def _orbits_by_entry(candidates: list[dict[str, Any]]) -> dict[int, list[str]]:
@@ -2164,7 +2209,7 @@ class Hippocampus:
             f"Topic: {topic or 'untagged'}\n\nFragments:\n{frag_lines}\n\nExisting cores:\n{core_lines}\n\nJSON:")
         call: dict[str, Any] = {"stage": "draft", "topic": topic, "prompt": prompt,
                                 "entries": [{"id": e["id"], "content": e.get("content") or ""} for e in entries],
-                                "candidates": candidates}
+                                "candidates": candidates, "nearest": self._nearest_for(candidates)}
         if self._capture is not None:
             self._capture.append(call)
         t0 = time.time()
@@ -2443,12 +2488,53 @@ class Hippocampus:
         self.state["promotions_denied"] = dict(list(denied.items())[-500:])
         self.state["promotions_asked"] = dict(list(asked.items())[-500:])
 
+    # A critique that asks for the retelling begins with the ask ("retell it",
+    # as Memory's review tells the reviewer to say); one that refuses says the
+    # episode is not to be promoted, or is not a core. The ask wins when a
+    # critique has both ("retell it, do not promote it word for word").
+    RETELL_ASKED = re.compile(r"^\W*(?:please\s+)?(?:retell|re-?tell|reword|rewrite|tell)\b", re.I)
+    PROMOTE_REFUSED = re.compile(
+        r"\b(?:do\s+not|don'?t|never|should\s+not|shouldn'?t|must\s+not|mustn'?t)\s+(?:be\s+)?promoted?\b"
+        r"|\b(?:should\s+not|shouldn'?t|must\s+not|mustn'?t|is\s+not|isn'?t|not)\s+(?:to\s+)?(?:be|become)\s+(?:a|its\s+own)\s+core\b"
+        r"|\bnot\s+a\s+(?:core|story)\s+of\s+its\s+own\b"
+        r"|\b(?:leave|keep)\s+it\s+(?:as\s+)?a\s+satellite\b", re.I)
+
+    @classmethod
+    def _promotion_refused(cls, critique: Any) -> bool:
+        """Did the reviewer say no to the promotion itself, and not to its
+        wording? Unclear is not a refusal: the promotion is retold again."""
+        text = " ".join(str(critique or "").split())
+        if not text or cls.RETELL_ASKED.match(text):
+            return False
+        return bool(cls.PROMOTE_REFUSED.search(text))
+
+    def _let_promotion_go(self, op: dict[str, Any]) -> bool:
+        """NO IS AN ANSWER (29 Dec 2026). A promotion is this service's own
+        idea (an episode recalled often enough), and the reviewer saying it
+        should not be a core is the end of it, not a wording to fix: that
+        night three refused promotions came back on both redrafts, were
+        refused three times, and made a chain that had landed everything else
+        read "ended denied". The episode stays the satellite it is; the
+        refusal is remembered when the chain closes (_note_promotions), so the
+        next sleeps do not ask again either. Needs no model. True when this
+        operation was let go."""
+        if op.get("kind") != "promote" or not self._promotion_refused(op.get("critique")):
+            return False
+        self._withdrawn += 1
+        self._let_go += 1
+        self._log(f"operation {op.get('index')}: the reviewer refused the promotion of "
+                  f"{op.get('target_satellite_id')}; not drafted again")
+        self._emit("promotion_refused", satellite_id=op.get("target_satellite_id"), index=op.get("index"))
+        return True
+
     def _redraft_promote(self, op: dict[str, Any]) -> list[dict[str, Any]]:
         """A denied promote has no fragments to redraft from: the episode is
         retold again with the critique. When the model cannot, the same words
         come back with the reason, so the chain reaches its last attempt and
         the reviewer can retell it there or deny it for good."""
         sat_id = op.get("target_satellite_id")
+        if self._let_promotion_go(op):
+            return []
         sat = self._mem.entry(sat_id) if sat_id else None
         if sat is None or (sat.get("metadata") or {}).get("kind") != "satellite" or (sat.get("metadata") or {}).get("promoted_to"):
             self._withdrawn += 1
@@ -2847,6 +2933,7 @@ class Hippocampus:
                 self._capture = []
                 failures = len(self._model_failures)
                 self._withdrawn = 0
+                self._let_go = 0
                 new_ops = self._redraft(self._resolve_target_ops(denied, d), made=self._chain_cores(chain),
                                         draft_ops=d.get("operations") or [],
                                         aging=(d.get("extra") or {}).get("sleep_flow") == "aging", draft_id=d["id"])
@@ -2860,12 +2947,18 @@ class Hippocampus:
                     # withdrawn, or none could be redrafted. Either way the chain
                     # can never move again; left open it would hold every later
                     # sleep off (one cycle at a time) and its age-out forever. End it.
-                    why = "withdrawn" if self._withdrawn == len(denied) else "nothing to redraft"
-                    self._log(f"chain {cluster_id}: {why}; ending the chain")
-                    report["ended"].append(cluster_id)
-                    if cluster_id not in (self.state.get("ended_chains") or []):
-                        self.state["ended_chains"] = (self.state.get("ended_chains") or [])[-200:] + [cluster_id]
-                        self._emit("chain_ended", cluster_id=cluster_id, draft_id=d["id"], why=why)
+                    if self._let_go == len(denied):
+                        # Every denial left was a promotion refused for good.
+                        # Nothing failed and nothing waits: the chain landed.
+                        self._log(f"chain {cluster_id}: the only denials left are {self._let_go} refused promotion(s); closing")
+                        report.setdefault("promotions_refused", {})[cluster_id] = self._let_go
+                    else:
+                        why = "withdrawn" if self._withdrawn == len(denied) else "nothing to redraft"
+                        self._log(f"chain {cluster_id}: {why}; ending the chain")
+                        report["ended"].append(cluster_id)
+                        if cluster_id not in (self.state.get("ended_chains") or []):
+                            self.state["ended_chains"] = (self.state.get("ended_chains") or [])[-200:] + [cluster_id]
+                            self._emit("chain_ended", cluster_id=cluster_id, draft_id=d["id"], why=why)
                     report["tidy"][cluster_id] = self._close_chain(d, chain)
                     report["closed"].append(cluster_id)
                     continue
@@ -3013,7 +3106,8 @@ class Hippocampus:
             # (_rehome_verbatim). Its words are kept as they are, so nobody writes anything.
             homed = [h for h in (self._rehome_verbatim(op, shorts) for op in denied if op.get("kind") == "verbatim")
                      if h is not None]
-            if len(homed) < len(denied):
+            let_go = sum(1 for op in denied if self._let_promotion_go(op))   # and neither does a refused promotion
+            if len(homed) + let_go < len(denied):
                 self._log("denied operations need a model to redraft; none configured")
             return homed
         # The other operations of the draft, as a critique refers to them: 'attach
@@ -3146,7 +3240,7 @@ class Hippocampus:
                                     "entries": [{"id": s["id"], "content": s.get("content") or "",
                                                  "metadata": {"pinned": (s.get("metadata") or {}).get("pinned")}}
                                                 for s in src],
-                                    "candidates": candidates, "denied": denied_op,
+                                    "candidates": candidates, "nearest": self._nearest_for(candidates), "denied": denied_op,
                                     "op_cores": {str(k): v for k, v in op_cores.items()}, "pending": sorted(pending),
                                     "aging": aging}
             if self._capture is not None:
